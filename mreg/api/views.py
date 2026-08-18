@@ -10,8 +10,8 @@ import structlog
 from  psycopg import pq
 
 from django.conf import settings
-from django_auth_ldap.backend import LDAPBackend
 from django.contrib.auth.models import update_last_login
+from django_auth_ldap.backend import LDAPBackend
 from rest_framework import serializers, status
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied
@@ -20,15 +20,27 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.http import HttpResponse
+from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
 from mreg.__about__ import __version__ as mreg_version
 from mreg.api.permissions import IsSuperOrNetworkAdminMember
+from mreg.api.serializers import (
+    HealthHeartbeatSerializer,
+    MetaVersionsSerializer,
+    MregVersionSerializer,
+    REPORTED_LIBRARY_VERSION_FIELDS,
+    UserInfoSerializer,
+)
 from mreg.models.auth import User
+from mreg.authentication import ExpiringTokenAuthentication
 from mreg.models.base import ExpiringToken
 from mreg.models.network import NetGroupRegexPermission
 
 logger = structlog.getLogger(__name__)
+
+# Keep the pre-#628 import path working for in-flight pull requests.
+LIBRARIES_TO_REPORT = REPORTED_LIBRARY_VERSION_FIELDS
 
 start_time = int(time.time())
 
@@ -42,7 +54,7 @@ def _observe_ldap_call(operation: str, func: Callable[[], Any]) -> Any:
     outcome = "success"
     try:
         return func()
-    except Exception as e:  # pragma: no cover - defensive metrics recording
+    except Exception as e:
         outcome = "failure"
         try:
             LDAP_CALL_FAILURES.labels(operation, e.__class__.__name__).inc()
@@ -80,43 +92,27 @@ LDAP_CALL_FAILURES = Counter(
     ["operation", "exception"],
 )
 
-# Note the order here. This order is preserved in the response.
-# Also, we add libpq-data to the end of this list so letting psycopg
-# be last makes the context of the libpq version more clear.
-LIBRARIES_TO_REPORT = [
-    "djangorestframework",
-    "django-auth-ldap",
-    "django-filter", 
-    "django-logging-json",
-    "django-netfields",
-    "gunicorn", 
-    "sentry-sdk",
-    "structlog",
-    "rich",
-    "psycopg",
-]
+PROMETHEUS_METRICS_TEXT_SCHEMA = {
+    "type": "string",
+    "description": "Prometheus exposition text format.",
+    "example": "# HELP mreg_http_requests_total Total HTTP requests.\n# TYPE mreg_http_requests_total counter\n",
+}
 
 
 class ObtainExpiringAuthToken(ObtainAuthToken):
 
+    @extend_schema(auth=[])
     def post(self, request: Request, *args: Any, **kwargs: Any):
         serializer = self.serializer_class(data=request.data, context={"request": request})
         try:
             serializer.is_valid(raise_exception=True)
         except serializers.ValidationError as err:
-            if (
-                isinstance(request.POST, dict)
-                and "username" in request.POST
-                and "password" in request.POST
-            ):
+            if isinstance(request.POST, dict) and "username" in request.POST and "password" in request.POST:
                 raise AuthenticationFailed()
             else:
                 raise err
 
-        if (
-            not isinstance(serializer.validated_data, dict)
-            or "user" not in serializer.validated_data
-        ):
+        if not isinstance(serializer.validated_data, dict) or "user" not in serializer.validated_data:
             raise AuthenticationFailed()
 
         user = cast(str, serializer.validated_data["user"])
@@ -132,36 +128,58 @@ class ObtainExpiringAuthToken(ObtainAuthToken):
         # But, it does not use its first argument, so it is safe to pass it None even if
         # the stubs complain.
         userobject = User.objects.get(username=user)
-        update_last_login(None, userobject) # type: ignore[call-arg]
+        update_last_login(None, userobject)  # type: ignore[call-arg]
 
         return Response({"token": token.key})
 
 
 class TokenLogout(APIView):
-
+    authentication_classes = (ExpiringTokenAuthentication,)
     permission_classes = (IsAuthenticated,)
 
-    def post(self, request: Request):
-        # delete the user on logout to clean up the local user database and
-        # group memberships. As the user owns the token, it will also be deleted.
-        request.user.delete()
+    def get_authenticators(self) -> list[ExpiringTokenAuthentication]:
+        # Revocation must work even when directory authorization is unavailable or denied.
+        return [ExpiringTokenAuthentication(refresh_directory=False)]
+
+    def get_authenticate_header(self, request: Request) -> str:
+        return "Token"
+
+    @extend_schema(request=None, responses={status.HTTP_200_OK: None})
+    def post(self, request: Request) -> Response:
+        # The account can also be in use by Keycloak-authenticated clients.
+        # Logout revokes this local credential, not the shared user identity.
+        request.auth.delete()
         return Response(status=status.HTTP_200_OK)
 
-class TokenIsValid(APIView):
 
+class TokenIsValid(APIView):
     permission_classes = (IsAuthenticated,)
 
+    @extend_schema(responses={status.HTTP_200_OK: None})
     def get(self, request: Request):
-        return Response(status=status.HTTP_200_OK)  
+        return Response(status=status.HTTP_200_OK)
+
 
 ###
 ### User infomation views
 ####
 
-class UserInfo(APIView):
 
+class UserInfo(APIView):
     permission_classes = (IsAuthenticated,)
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "username",
+                OpenApiTypes.STR,
+                OpenApiParameter.QUERY,
+                required=False,
+                description="Username to inspect. Requires administrative privileges when querying another user.",
+            )
+        ],
+        responses={status.HTTP_200_OK: UserInfoSerializer},
+    )
     def get(self, request: Request):
         # Identify the requesting user
         req_user = User.from_request(request)
@@ -180,10 +198,8 @@ class UserInfo(APIView):
 
         # Gather target user's information
         target_groups = target_user.groups.all()
-        target_permissions = NetGroupRegexPermission.objects.filter(
-            group__in=[group.name for group in target_groups]
-        )
-        
+        target_permissions = NetGroupRegexPermission.objects.filter(group__in=[group.name for group in target_groups])
+
         token = ExpiringToken.objects.filter(user=target_user).first()
         token_data = None
         if token:
@@ -192,9 +208,9 @@ class UserInfo(APIView):
                 "created": token.created_at.astimezone(),
                 "expire": token.expire_at.astimezone(),
                 "last_used": token.last_used.astimezone() if token.last_used else None,
-                "lifespan": str(token.lifespan_left)
+                "lifespan": str(token.lifespan_left),
             }
-            
+
         data = {
             "username": target_user.username,
             "last_login": target_user.last_login.astimezone() if target_user.last_login else None,
@@ -226,31 +242,33 @@ class UserInfo(APIView):
         }
 
         return Response(status=status.HTTP_200_OK, data=data)
-    
+
+
 ###
 ### Introspection views
 ###
 class MregVersion(APIView):
-    
     permission_classes = (IsAuthenticated,)
 
+    @extend_schema(responses={status.HTTP_200_OK: MregVersionSerializer})
     def get(self, request: Request):
         data = {
             "version": mreg_version,
         }
         return Response(status=status.HTTP_200_OK, data=data)
 
-class MetaVersions(APIView):
 
+class MetaVersions(APIView):
     permission_classes = (IsSuperOrNetworkAdminMember,)
 
+    @extend_schema(responses={status.HTTP_200_OK: MetaVersionsSerializer})
     def get(self, request: Request):
         data = {
             "python": platform.python_version(),
             "django": django.get_version(),
         }
 
-        for library in LIBRARIES_TO_REPORT:
+        for library in REPORTED_LIBRARY_VERSION_FIELDS:
             try:
                 data[library] = version(library)
             except Exception as e:
@@ -262,6 +280,7 @@ class MetaVersions(APIView):
 
 
 class HealthHeartbeat(APIView):
+    @extend_schema(responses={status.HTTP_200_OK: HealthHeartbeatSerializer})
     def get(self, request: Request):
         uptime = int(time.time() - start_time)
         data = {
@@ -272,6 +291,12 @@ class HealthHeartbeat(APIView):
 
 
 class HealthLDAP(APIView):
+    @extend_schema(
+        responses={
+            status.HTTP_200_OK: None,
+            status.HTTP_503_SERVICE_UNAVAILABLE: None,
+        }
+    )
     def get(self, request: Request) -> Response:
         ok = self.check_ldap_connection()
         st = status.HTTP_200_OK if ok else status.HTTP_503_SERVICE_UNAVAILABLE
@@ -291,7 +316,7 @@ class HealthLDAP(APIView):
         except Exception as e:
             logger.exception("Error during LDAP check", error=str(e))
         return False
-    
+
     def _check_ldap_connection(self) -> None:
         connection = None  # may be set in the try block
 
@@ -320,5 +345,9 @@ class MetricsView(APIView):
 
     permission_classes = ()
 
+    @extend_schema(
+        auth=[],
+        responses={(status.HTTP_200_OK, "text/plain"): PROMETHEUS_METRICS_TEXT_SCHEMA},
+    )
     def get(self, request: Request):
         return HttpResponse(generate_latest(), content_type=CONTENT_TYPE_LATEST)

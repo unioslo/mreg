@@ -1,29 +1,20 @@
 from django.db import transaction
+from django.db.models import Prefetch
 from django.urls import reverse
+from rest_framework import exceptions, generics, response, status
 
-from rest_framework import generics, exceptions, status, response
-from mreg.models.network_policy import NetworkPolicy, NetworkPolicyAttribute, Community, HostCommunityMapping
-from mreg.models.network import Network
-from mreg.models.host import Host, Ipaddress
-from mreg.api.v1.serializers import (
-    NetworkPolicySerializer,
-    NetworkPolicyAttributeSerializer,
-    CommunitySerializer,
-    HostSerializer,
-)
+from mreg.api.errors import Conflict
+from mreg.api.responses import created_response_at_url
 
-from mreg.api.v1.filters import (
-    NetworkPolicyAttributeFilterSet,
-    NetworkPolicyFilterSet,
-    CommunityFilterSet,
-    HostFilterSet,
-)
-
-from mreg.api.errors import ValidationError409
-
-from mreg.api.v1.views import JSONContentTypeMixin, HistoryLog
 from mreg.api.permissions import IsGrantedNetGroupRegexPermission, IsSuperOrNetworkAdminMember
 from mreg.api.v1.endpoints import URL
+from mreg.api.v1.filters import CommunityFilterSet, HostFilterSet, NetworkPolicyAttributeFilterSet, NetworkPolicyFilterSet
+from mreg.api.v1.serializers import CommunitySerializer, HostSerializer, NetworkPolicyAttributeSerializer, NetworkPolicySerializer
+from mreg.api.v1.views import HistoryLog, JSONContentTypeMixin, _host_prefetcher
+from mreg.models.host import Host, Ipaddress
+from mreg.models.network import Network
+from mreg.models.network_policy import Community, HostCommunityMapping, NetworkPolicy, NetworkPolicyAttribute
+
 
 class CommunityLogMixin(HistoryLog):
     log_resource = "community"
@@ -35,6 +26,7 @@ class CommunityLogMixin(HistoryLog):
         """Manipulate the data for the history log."""
         pass
 
+
 class HostCommunityMappingLogMixin(HistoryLog):
     log_resource = "community"
     model = HostCommunityMapping
@@ -43,7 +35,9 @@ class HostCommunityMappingLogMixin(HistoryLog):
     @staticmethod
     def manipulate_data(action, serializer, data, orig_data):
         """Manipulate the data for the history log."""
-        pass
+        pass  # pragma: no cover
+        # Not covered: Empty implementation required by HistoryLog parent class.
+        # No data manipulation needed for host-community mapping history.
 
 
 class NetworkPolicyList(JSONContentTypeMixin, generics.ListCreateAPIView):
@@ -62,7 +56,7 @@ class NetworkPolicyList(JSONContentTypeMixin, generics.ListCreateAPIView):
 
         try:
             NetworkPolicy.objects.get(name=name)
-            raise ValidationError409(detail=f"NetworkPolicy with the name '{name}' already exists.")
+            raise Conflict(detail=f"NetworkPolicy with the name '{name}' already exists.")
         except NetworkPolicy.DoesNotExist:
             pass
 
@@ -70,13 +64,11 @@ class NetworkPolicyList(JSONContentTypeMixin, generics.ListCreateAPIView):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             network_policy = serializer.save()
-        headers = self.get_success_headers(serializer.data)
-
         # Dynamically generate the Location URL
-        headers["Location"] = request.build_absolute_uri(
+        location = request.build_absolute_uri(
             reverse(URL.NetworkPolicy.DETAIL, kwargs={"pk": network_policy.id})
         )
-        return response.Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+        return created_response_at_url(serializer, location)
 
 
 class NetworkPolicyDetail(JSONContentTypeMixin, generics.RetrieveUpdateDestroyAPIView):
@@ -100,15 +92,14 @@ class NetworkPolicyAttributeList(JSONContentTypeMixin, generics.ListCreateAPIVie
     filterset_class = NetworkPolicyAttributeFilterSet
     ordering_fields = ("id",)
 
-
     def create(self, request, *args, **kwargs):
         name = request.data.get("name")
         if not name:
             raise exceptions.ValidationError("'name' is required.")
-        
+
         try:
             NetworkPolicyAttribute.objects.get(name=name)
-            raise ValidationError409(detail=f"NetworkPolicyAttribute with the name '{name}' already exists.")
+            raise Conflict(detail=f"NetworkPolicyAttribute with the name '{name}' already exists.")
         except NetworkPolicyAttribute.DoesNotExist:
             pass
 
@@ -118,12 +109,12 @@ class NetworkPolicyAttributeList(JSONContentTypeMixin, generics.ListCreateAPIVie
         with transaction.atomic():
             network_policy_attribute = serializer.save()
 
-        headers = self.get_success_headers(serializer.data)
-        headers["Location"] = request.build_absolute_uri(
+        location = request.build_absolute_uri(
             reverse(URL.NetworkPolicy.ATTRIBUTE_DETAIL, kwargs={"pk": network_policy_attribute.id})
         )
 
-        return response.Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+        return created_response_at_url(serializer, location)
+
 
 class NetworkPolicyAttributeDetail(JSONContentTypeMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = NetworkPolicyAttribute.objects.all().order_by("id")
@@ -138,12 +129,14 @@ class NetworkCommunityList(JSONContentTypeMixin, CommunityLogMixin, generics.Lis
 
     def get_queryset(self):
         network = self.kwargs.get("network")
-        return Community.objects.filter(network__network=network).order_by("id")
+        return Community.objects.filter(network__network=network).order_by("id").select_related("network").prefetch_related(
+            Prefetch("hosts", queryset=Host.objects.only("name")),
+        )
 
     def create(self, request, *args, **kwargs):
         network = self.kwargs.get("network")
 
-        if not network: # pragma: no cover (we are using this as part of the URL)
+        if not network:  # pragma: no cover (we are using this as part of the URL)
             raise exceptions.ValidationError("A network is required.")
 
         # Note, we can't use the serializer's is_valid method here because that'll raise a 400 exception
@@ -154,26 +147,24 @@ class NetworkCommunityList(JSONContentTypeMixin, CommunityLogMixin, generics.Lis
 
         try:
             network = Network.objects.get(network=network)
-        except Network.DoesNotExist:  # pragma: no cover
+        except Network.DoesNotExist:
             raise exceptions.NotFound("Network not found.")
 
-        # We do not have to worry about case sensitivity here, as the LowerCaseManager for the model will handle that.
+        # The model's LowerCaseCharField handles case normalization in lookups.
         if Community.objects.filter(name=name, network=network).exists():
-            raise ValidationError409(detail=f"Community with the name '{name}' already exists.")
+            raise Conflict(detail=f"Community with the name '{name}' already exists.")
 
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        
+
         with transaction.atomic():
             community = serializer.save(network=network)
             self.save_log_create(serializer)
-        headers = self.get_success_headers(serializer.data)
-
         # Dynamically generate the Location URL
-        headers["Location"] = request.build_absolute_uri(
+        location = request.build_absolute_uri(
             reverse(URL.NetworkPolicy.COMMUNITY_DETAIL, kwargs={"network": str(network.network), "cpk": community.id})
         )
-        return response.Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)        
+        return created_response_at_url(serializer, location)
 
 
 
@@ -184,7 +175,9 @@ class NetworkCommunityDetail(JSONContentTypeMixin, CommunityLogMixin, generics.R
 
     def get_queryset(self):
         network = self.kwargs.get("network")
-        return Community.objects.filter(network__network=network).order_by("id")
+        return Community.objects.filter(network__network=network).order_by("id").select_related("network").prefetch_related(
+            Prefetch("hosts", queryset=Host.objects.only("name")),
+        )
 
     def get_object(self):
         queryset = self.get_queryset()
@@ -195,7 +188,7 @@ class NetworkCommunityDetail(JSONContentTypeMixin, CommunityLogMixin, generics.R
 
 class HostInCommunityMixin(JSONContentTypeMixin, HostCommunityMappingLogMixin):
     def get_policy_and_community(self):
-        network= self.kwargs.get("network")  # type: ignore
+        network = self.kwargs.get("network")  # type: ignore
         cpk = self.kwargs.get("cpk")  # type: ignore
 
         try:
@@ -220,13 +213,16 @@ class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView)
     permission_classes = (IsGrantedNetGroupRegexPermission | IsSuperOrNetworkAdminMember,)
 
     def get_queryset(self):
+        if "network" not in self.kwargs or "cpk" not in self.kwargs:
+            return Host.objects.none()
         _, community = self.get_policy_and_community()
         return HostFilterSet(
-            data=self.request.GET, queryset=Host.objects.filter(communities__in=[community]).order_by("id")
+            data=self.request.GET,
+            queryset=_host_prefetcher(Host.objects.filter(communities__in=[community]).order_by("id").distinct()),
         ).qs
 
     def create(self, request, *args, **kwargs):
-        _, community = self.get_policy_and_community()
+        network, community = self.get_policy_and_community()
         host_id = request.data.get("id")
         ipaddress = request.data.get("ipaddress")
         host = None
@@ -240,19 +236,32 @@ class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView)
             ip = ip_hits.first()
             if ip is None:
                 raise exceptions.NotFound(f"Host not found based on ip '{ipaddress}'.")
-            
+
             if ip_hits.count() > 1:
                 raise exceptions.NotAcceptable(f"Multiple hosts found for ip '{ipaddress}', must provide host ID as well.")
-            
+
             host = ip.host
 
         if not host:
             # Ensure host exists. If not, an appropriate 404 is raised.
             host = generics.get_object_or_404(Host, pk=host_id)
-            
+
         host.add_to_community(community, ipaddress)
 
-        return response.Response(HostSerializer(host).data, status=status.HTTP_201_CREATED)
+        location = request.build_absolute_uri(
+            reverse(
+                URL.NetworkPolicy.COMMUNITY_HOST_DETAIL,
+                kwargs={
+                    "network": str(network.network),
+                    "cpk": community.pk,
+                    "hostpk": host.pk,
+                },
+            )
+        )
+        return created_response_at_url(
+            HostSerializer(host),
+            location,
+        )
 
 
 # Retrieve or delete a specific host in a specific community
@@ -261,9 +270,16 @@ class NetworkCommunityHostDetail(HostInCommunityMixin, generics.RetrieveDestroyA
     permission_classes = (IsGrantedNetGroupRegexPermission | IsSuperOrNetworkAdminMember,)
 
     def get_queryset(self):
+        if "network" not in self.kwargs or "cpk" not in self.kwargs:
+            return Host.objects.none()
         _, community = self.get_policy_and_community()
+        queryset = Host.objects.filter(communities__in=[community]).order_by("id").distinct()
+        # DELETE removes a mapping without serializing the host.
+        if self.request.method == "GET":
+            queryset = _host_prefetcher(queryset)
         return HostFilterSet(
-            data=self.request.GET, queryset=Host.objects.filter(communities__in=[community]).order_by("id")
+            data=self.request.GET,
+            queryset=queryset,
         ).qs
 
     def get_object(self):
@@ -275,6 +291,7 @@ class NetworkCommunityHostDetail(HostInCommunityMixin, generics.RetrieveDestroyA
     def delete(self, request, *args, **kwargs):
         host = self.get_object()
         _, community = self.get_policy_and_community()
-        host.remove_from_community(community)
+        ipaddress = request.data.get("ipaddress")
+        host.remove_from_community(community, ipaddress)
         host.save()
         return response.Response(status=status.HTTP_204_NO_CONTENT)

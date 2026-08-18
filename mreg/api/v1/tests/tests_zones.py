@@ -1,8 +1,13 @@
 from unittest import skip
 
+from django.http import QueryDict
+from django.test import TestCase
+from types import SimpleNamespace
+
 from mreg.models.host import Host
 from mreg.models.zone import ForwardZone, NameServer, ReverseZone
 from mreg.utils import create_serialno
+from mreg.api.v1.views_zones import _get_request_nameservers
 
 from .tests import clean_and_save, MregAPITestCase
 
@@ -29,6 +34,11 @@ class ForwardZonesTestCase(MregAPITestCase):
         self.post_data_two = {'name': 'example.net',
                               'primary_ns': ['ns1.example.org', 'ns2.example.org'],
                               'email': "hostmaster@example.org"}
+        self.post_data_three = {
+            'name': 'example.co.uk',
+            'primary_ns': 'ns3.example.org',
+            'email': "hostmaster@example.org",
+        }
         self.patch_data = {'refresh': '500', 'expire': '1000'}
         clean_and_save(self.host_one)
         clean_and_save(self.host_two)
@@ -61,6 +71,11 @@ class ForwardZonesTestCase(MregAPITestCase):
         response = self.assert_post('/zones/forward/', self.post_data_one)
         self.assertEqual(response['Location'], '/api/v1/zones/forward/%s' % self.post_data_one['name'])
 
+    def test_zones_post_201_primary_ns_str(self):
+        """"Posting a new zone with primary_ns as a string should return 201 and location"""
+        response = self.assert_post('/zones/forward/', self.post_data_three)
+        self.assertEqual(response['Location'], '/api/v1/zones/forward/%s' % self.post_data_three['name'])
+
     def test_zones_post_serialno(self):
         """serialno should be based on the current date and a sequential number"""
         self.assert_post('/zones/forward/', self.post_data_one)
@@ -79,22 +94,22 @@ class ForwardZonesTestCase(MregAPITestCase):
         new_data = self.assert_get(response['Location']).data
         self.assertLess(old_data['serialno_updated_at'], new_data['serialno_updated_at'])
 
-    def test_zones_patch_403_forbidden_name(self):
-        """"Trying to patch the name of an entry should return 403"""
+    def test_zones_patch_400_forbidden_name(self):
+        """"Trying to patch the name of an entry should return 400"""
         response = self.assert_get('/zones/forward/%s' % self.zone_one.name)
-        self.assert_patch_and_403('/zones/forward/%s' % self.zone_one.name,
+        self.assert_patch_and_400('/zones/forward/%s' % self.zone_one.name,
                                   {'name': response.data['name']})
 
-    def test_zones_patch_403_forbidden_primary_ns(self):
-        """Trying to patch the primary_ns to be a nameserver that isn't in the nameservers list should return 403"""
+    def test_zones_patch_400_forbidden_primary_ns(self):
+        """Trying to patch the primary_ns to be a nameserver that isn't in the nameservers list should return 400"""
         self.assert_post('/zones/forward/', self.post_data_two)
-        self.assert_patch_and_403('/zones/forward/%s' % self.post_data_two['name'],
+        self.assert_patch_and_400('/zones/forward/%s' % self.post_data_two['name'],
                                   {'primary_ns': self.host_three.name})
 
-    def test_zones_patch_403_forbidden_nameservers(self):
+    def test_zones_patch_400_forbidden_nameservers(self):
         """Trying to patch the nameservers directly is not allowed."""
         self.assert_post('/zones/forward/', self.post_data_two)
-        self.assert_patch_and_403('/zones/forward/%s' % self.post_data_two['name'],
+        self.assert_patch_and_400('/zones/forward/%s' % self.post_data_two['name'],
                                   {'nameservers': self.host_three.name})
 
     def test_zones_patch_404_not_found(self):
@@ -112,10 +127,10 @@ class ForwardZonesTestCase(MregAPITestCase):
         self.host_two.delete()
         self.assert_delete('/zones/forward/%s' % self.zone_one.name)
 
-    def test_zones_delete_with_hosts_403_forbidden(self):
-        """"Deleting an existing zone with Hosts should return 403"""
+    def test_zones_delete_with_hosts_409_conflict(self):
+        """"Deleting an existing zone with Hosts should return 409"""
         self.assert_post('/hosts/', {'name': 'host.example.org'})
-        self.assert_delete_and_403('/zones/forward/%s' % self.zone_one.name)
+        self.assert_delete_and_409('/zones/forward/%s' % self.zone_one.name)
 
     def test_zones_404_not_found(self):
         """"Deleting a non-existing entry should return 404"""
@@ -157,6 +172,11 @@ class ReverseZonesTestCase(MregAPITestCase):
         self.post_data_two = {'name': '0.16.172.in-addr.arpa',
                               'primary_ns': ['ns1.example.org', 'ns2.example.org'],
                               'email': "hostmaster@example.org"}
+        self.post_data_three = {
+            'name': '0.168.192.in-addr.arpa',
+            'primary_ns': 'ns3.example.org',
+            'email': "hostmaster@example.org",
+        }
         self.patch_data = {'refresh': '500', 'expire': '1000'}
         clean_and_save(self.host_one)
         clean_and_save(self.host_two)
@@ -189,6 +209,11 @@ class ReverseZonesTestCase(MregAPITestCase):
         response = self.assert_post(self.basepath, self.post_data_one)
         self.assertEqual(response['Location'], '/api/v1/zones/reverse/%s' % self.post_data_one['name'])
 
+    def test_zones_post_201_primary_ns_str(self):
+        """"Posting a new zone with primary_ns as a string should return 201 and location"""
+        response = self.assert_post(self.basepath, self.post_data_three)
+        self.assertEqual(response['Location'], '/api/v1/zones/reverse/%s' % self.post_data_three['name'])
+
     def test_zones_post_serialno(self):
         """serialno should be based on the current date and a sequential number"""
         self.assert_post(self.basepath, self.post_data_one)
@@ -198,22 +223,22 @@ class ReverseZonesTestCase(MregAPITestCase):
         self.assertEqual(response_one.data['serialno'], response_two.data['serialno'])
         self.assertEqual(response_one.data['serialno'], create_serialno())
 
-    def test_zones_patch_403_forbidden_name(self):
-        """"Trying to patch the name of an entry should return 403"""
+    def test_zones_patch_400_forbidden_name(self):
+        """"Trying to patch the name of an entry should return 400"""
         response = self.assert_get(self.basepath + self.zone_one.name)
-        self.assert_patch_and_403(self.basepath + self.zone_one.name,
+        self.assert_patch_and_400(self.basepath + self.zone_one.name,
                                   {'name': response.data['name']})
 
-    def test_zones_patch_403_forbidden_primary_ns(self):
-        """Trying to patch the primary_ns to be a nameserver that isn't in the nameservers list should return 403"""
+    def test_zones_patch_400_forbidden_primary_ns(self):
+        """Trying to patch the primary_ns to be a nameserver that isn't in the nameservers list should return 400"""
         self.assert_post(self.basepath, self.post_data_two)
-        self.assert_patch_and_403(self.basepath + self.post_data_two['name'],
+        self.assert_patch_and_400(self.basepath + self.post_data_two['name'],
                                   {'primary_ns': self.host_three.name})
 
-    def test_zones_patch_403_forbidden_nameservers(self):
+    def test_zones_patch_400_forbidden_nameservers(self):
         """Trying to patch the nameservers directly is not allowed."""
         self.assert_post(self.basepath, self.post_data_two)
-        self.assert_patch_and_403(self.basepath + self.post_data_two['name'],
+        self.assert_patch_and_400(self.basepath + self.post_data_two['name'],
                                   {'nameservers': self.host_three.name})
 
     def test_zones_patch_404_not_found(self):
@@ -268,17 +293,26 @@ class ZonesForwardDelegationTestCase(MregAPITestCase):
         response = self.assert_post(path, data)
         self.assertEqual(response['Location'], f"{path}delegated.example.org")
 
+    def test_delegate_forward_nameservers_str_201_ok(self):
+        """Posting a new delegation with nameservers as a string should return 201 and location"""
+        path = self.del_path('example.org')
+        data = {'name': 'delegated.example.org',
+                'nameservers': 'ns1.example.org',
+                'comment': 'delegated to Mr. Anderson'}
+        response = self.assert_post(path, data)
+        self.assertEqual(response['Location'], f"{path}delegated.example.org")
+
     def test_delegate_forward_zonefiles_200_ok(self):
         self.test_delegate_forward_201_ok()
         self.assert_get('/zonefiles/example.org')
 
-    def test_delegate_forward_patch_403_only_path_comment(self):
+    def test_delegate_forward_patch_400_only_path_comment(self):
         path = self.del_path('example.org')
         data = {'name': 'delegated.example.org',
                 'nameservers': ['ns1.example.org', 'ns1.delegated.example.org']}
         response = self.assert_post(path, data)
         self.assert_patch(response['Location'], {'comment': 'new comment'})
-        self.assert_patch_and_403(response['Location'], {'name': 'notallowed.example.org'})
+        self.assert_patch_and_400(response['Location'], {'name': 'notallowed.example.org'})
 
     def test_delegate_forward_badname_400_bad_request(self):
         path = self.del_path('example.org')
@@ -445,6 +479,21 @@ class ZonesReverseDelegationTestCase(MregAPITestCase):
         self.assertEqual(response['Location'], f"{path}10.10.10.10.in-addr.arpa")
         self.assert_get(response['Location'])
 
+    def test_delegate_ipv4_nameservers_str_201_ok(self):
+        path = self.del_path('10.10.in-addr.arpa')
+
+        data = self.del_101010.copy()
+        data['nameservers'] = 'ns1.example.org'
+        response = self.assert_post(path, data)
+        self.assertEqual(response['Location'], f"{path}10.10.10.in-addr.arpa")
+        self.assert_get(response['Location'])
+
+        data = self.del_10101010.copy()
+        data['nameservers'] = 'ns1.example.org'
+        response = self.assert_post(path, data)
+        self.assertEqual(response['Location'], f"{path}10.10.10.10.in-addr.arpa")
+        self.assert_get(response['Location'])
+
     def test_delegate_ipv4_zonefiles_200_ok(self):
         self.test_delegate_ipv4_201_ok()
         self.assert_get('/zonefiles/10.10.in-addr.arpa')
@@ -485,6 +534,15 @@ class ZonesReverseDelegationTestCase(MregAPITestCase):
         path = self.del_path('8.b.d.0.1.0.0.2.ip6.arpa')
         response = self.assert_post(path, self.del_2001db810)
         self.assertEqual(response['Location'], f"{path}{self.del_2001db810['name']}")
+        self.assert_get(response['Location'])
+
+    def test_delegate_ipv6_nameservers_str_201_ok(self):
+        """Test IPv6 delegation with nameservers as a string."""
+        path = self.del_path('8.b.d.0.1.0.0.2.ip6.arpa')
+        data = self.del_2001db810.copy()
+        data['nameservers'] = 'ns1.example.org'
+        response = self.assert_post(path, data)
+        self.assertEqual(response['Location'], f"{path}{data['name']}")
         self.assert_get(response['Location'])
 
     def test_delegate_ipv6_zonefiles_200_ok(self):
@@ -615,3 +673,27 @@ class ZoneRFC2317(MregAPITestCase):
     def test_delete_rfc2317_zone(self):
         self.assert_post(self.zonepath, self.data)
         self.assert_delete(self.zonepath + '128/25.0.0.10.in-addr.arpa')
+
+
+class RequestNameserversTests(TestCase):
+    def test_get_request_nameservers_json(self):
+        request = SimpleNamespace(
+            content_type="application/json",
+            data={"primary_ns": ["ns1.example.org", "ns2.example.org"]},
+        )
+
+        names = _get_request_nameservers(request, "primary_ns")
+
+        self.assertEqual(names, ["ns1.example.org", "ns2.example.org"])
+
+    def test_get_request_nameservers_multipart(self):
+        data = QueryDict(mutable=True)
+        data.setlist("primary_ns", ["ns1.example.org", "ns2.example.org"])
+        request = SimpleNamespace(
+            content_type="multipart/form-data",
+            data=data,
+        )
+
+        names = _get_request_nameservers(request, "primary_ns")
+
+        self.assertEqual(names, ["ns1.example.org", "ns2.example.org"])

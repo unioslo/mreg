@@ -82,7 +82,7 @@ class LoggingMiddleware:
         self, request: HttpRequest, header_key: str, meta_key: str
     ) -> str:
         """Get the value of a header from the request, either via headers or META."""
-        if hasattr(request, "headers"): # pragma: no cover
+        if hasattr(request, "headers"):
             return request.headers.get(header_key)
 
         return request.META.get(meta_key)
@@ -182,7 +182,7 @@ class LoggingMiddleware:
 
         return response
 
-    def log_exception(self, request: HttpRequest, exception: Exception, start_time: float) -> None: # pragma: no cover
+    def log_exception(self, request: HttpRequest, exception: Exception, start_time: float) -> None:
         """Log an exception that occurred during request processing."""
         end_time = time.time()
         run_time_ms = (end_time - start_time) * 1000
@@ -208,7 +208,7 @@ class LoggingMiddleware:
         )
 
         # Capture the exception with Sentry and add context
-        with sentry_sdk.push_scope() as scope:
+        with sentry_sdk.new_scope() as scope:
             scope.set_user({"username": username})
             scope.set_extra("method", request.method)
             scope.set_extra("user_agent", user_agent)

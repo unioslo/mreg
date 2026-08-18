@@ -4,9 +4,17 @@ mreg is an API (intended to be as RESTful as possible) for managing DNS.
 An associated project for a command line interface using the mreg API is available at:
 [mreg-cli](https://github.com/unioslo/mreg-cli/)
 
+See [Authentication](docs/authentication.md) for local API tokens and optional
+Keycloak access tokens with LDAP authorization.
+
+Browse the API documentation on your MREG server at `/docs/` (Swagger UI)
+or `/docs/redoc/` (ReDoc).
+
 ## Getting Started
 
 ### Prerequisites
+
+The default Docker image and Python 3.14+ installations require Django 6.1.4 or later in the 6.1 series and PostgreSQL 15 or newer.
 
 If you want to set up your own PostgreSQL server by installing the necessary packages manually, you might need to install dependencies for setting up the citext extension. On Fedora, the package is called [`postgresql-contrib`](https://packages.fedoraproject.org/pkgs/postgresql/postgresql-contrib/).
 
@@ -124,7 +132,7 @@ uv run manage.py test --parallel
 uv run manage.py test --parallel=4
 ```
 
-This will significantly reduce test execution time (from 10-12 minutes to 2-4 minutes typically). Django creates separate test databases for each parallel process, and tests still use transaction rollback for isolation.
+This will significantly reduce test execution time (from 10-12 minutes to 2-4 minutes typically). Django creates separate test databases for each parallel process, and tests still use transaction rollback for isolation. Tox runs the tests in parallel mode by default.
 
 **Running with coverage:**
 
@@ -137,9 +145,37 @@ coverage report -m
 
 The `coverage combine` step is required to merge coverage data from all parallel processes.
 
+### Updating test snapshots
+
+Some tests may generate snapshot files that need to be updated when the expected output changes. Snapshot tests are currently run via pytest (and are automatically executed with `tox`). If snapshot tests fail, you can update the snapshots interactively by running:
+
+```bash
+uv run pytest --inline-snapshot=review
+```
+
+Or to just update all snapshots without reviewing:
+
+```bash
+uv run pytest --inline-snapshot=fix
+```
+
+New snapshots can be created via:
+
+```bash
+uv run pytest --inline-snapshot=create
+```
+
 ## Environment Variables
 
-mreg supports configuration via environment variables with the `MREG_` prefix. These can be used to override default settings without modifying `settings.py` or creating a `local_settings.py` file. This is especially useful when running mreg in containers or deployment environments.
+mreg supports configuration via environment variables with the `MREG_` prefix. These can be used to override default settings without modifying `settings.py` or creating a `local_settings.py` file. This is especially useful when running mreg in containers or deployment environments. The applications supports reading from a dotenv file (`.env`) to set environment variables. The path to the dotenv file can be overridden by setting the `MREG_DOTENV_PATH` environment variable.
+
+By default, the dotenv file is expected to be located at the project root with the name `.env`.
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `MREG_DOTENV_PATH` | `.env` | Path to the dotenv file.|
+| `MREG_DOTENV_OVERRIDE` | `False` | Override existing environment variables with values from the dotenv file. Makes the .env file the authoritative source for environment variables.|
+
 
 ### Database Configuration
 
@@ -156,6 +192,7 @@ mreg supports configuration via environment variables with the `MREG_` prefix. T
 
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
+| `MREG_DB_POOL_ENABLED` | `True` | Enable or disable database connection pooling |
 | `MREG_DB_POOL_MIN_SIZE` | `5` | Minimum idle connections in pool |
 | `MREG_DB_POOL_MAX_SIZE` | `25` | Maximum connections in pool |
 | `MREG_DB_POOL_MAX_IDLE` | `300` | Max idle time before closing (seconds) |
@@ -177,6 +214,19 @@ mreg supports configuration via environment variables with the `MREG_` prefix. T
 | `MREG_REQUESTS_THRESHOLD_VERY_SLOW` | `5000` | Very slow request threshold (ms) |
 | `MREG_REQUESTS_LOG_LEVEL_VERY_SLOW` | `CRITICAL` | Log level for very slow requests |
 
+### TreeTop Policy Parity
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `MREG_POLICY_PARITY_ENABLED` | `True` | Enable parity checks when a policy base URL is configured |
+| `MREG_POLICY_BASE_URL` | `""` | TreeTop REST base URL; an empty value disables calls |
+| `MREG_POLICY_NAMESPACE` | `MREG` | Cedar namespace used for principals, actions, and resources |
+| `MREG_POLICY_PARITY_BATCH_ENABLED` | `True` | Submit one background parity batch per HTTP request |
+| `MREG_POLICY_PARITY_QUEUE_SIZE` | `100` | Maximum queued parity batches per process |
+| `MREG_POLICY_TIMEOUT_SECONDS` | `5.0` | TreeTop client timeout in seconds |
+| `MREG_POLICY_PARITY_LOG_LEVEL` | `WARNING` | Dedicated parity logger level |
+| `MREG_POLICY_PARITY_LOG_DETAILS` | `False` | Include sensitive principal/resource details in parity logs |
+
 ### Network Policy Configuration
 
 | Variable | Default | Description |
@@ -192,7 +242,22 @@ mreg supports configuration via environment variables with the `MREG_` prefix. T
 | `MREG_REQUIRE_MAC_FOR_BINDING_IP_TO_COMMUNITY` | `True` | Require MAC address for an IP to be added to a community |
 | `MREG_REQUIRE_VLAN_FOR_NETWORK_TO_HAVE_COMMUNITY` | `False` | Require VLAN to be set for a network for it to have communities |
 
-### Example Usage
+### Django Configuration for VS Code
+
+Running tests via the VS Code test runner (or other methods that otherwise bypass `manage.py`) requires setting the `MANAGE_PY_PATH` environment variable to point to the `manage.py` file of the Django project. `DJANGO_SETTINGS_MODULE` is also available to override for specific local needs.
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `DJANGO_SETTINGS_MODULE` | `""` | Django settings module. Required when not running via `manage.py`|
+| `MANAGE_PY_PATH` | `""` | Path to the `manage.py` file of the Django project. Required when running via VS Code test runner or other methods that bypass `manage.py`|
+
+Copy the bundled `.env.example` file to `.env` to make VS Code automatically source the default settings module.
+
+```bash
+cp .env.example .env
+```
+
+### Example Environment Variables Usage With Docker
 
 ```bash
 # Using environment variables with Docker
@@ -208,21 +273,80 @@ docker run --network host \
 
 ## Local Settings
 
+The application supports setting the aforementioned settings persistently via a `.env` file.
+
+### `.env`
+
+To override entries in `mregsite/settings.py`, create a file `.env` or rename `.env.example` to `.env`.
+
+Example `.env` file:
+
+```bash
+DJANGO_SETTINGS_MODULE=mregsite.settings
+MREG_DB_NAME=mreg_sample
+MREG_DB_USER=mreg_user
+MREG_DB_PASSWORD=mregdbpass
+MREG_DB_HOST=localhost
+MREG_DB_PORT=5432
+```
+
+The default database setup in `settings.py` uses Django's postgres connection pool, but if you want to disable pooling for local development, you can set `MREG_DB_POOL_ENABLED` to `0` or `false` in `.env`:
+
+```bash
+MREG_DB_POOL_ENABLED=0 # or false
+```
+
+### `local_settings.py` (deprecated)
+
+> [!WARNING]
+> `local_settings.py` is deprecated. Prefer using a `.env` file for local configuration. `local_settings.py` allows arbitrary Python code, which can lead to security and maintainability issues.
+
 To override entries in `mregsite/settings.py`, create a file `mregsite/local_settings.py` and add the entries there.
-For example, the default database setup in `settings.py` uses sqlite3, but if you set up your postgres database
-you'll want to override this when testing. To to this, just add the following to your `local_settings.py` file:
 
 ```python
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': 'mreg_sample',
-        'USER': 'mreg_user',
-        'PASSWORD': 'mregdbpass',
-        'HOST': 'localhost',
-    }
-}
+MREG_DB_NAME = "mreg_sample"
+MREG_DB_USER = "mreg_user"
+MREG_DB_PASSWORD = "mregdbpass"
+MREG_DB_HOST = "localhost"
+MREG_DB_PORT = "5432"
 ```
+
+
+The default database setup in `settings.py` uses Django's postgres connection pool, but if you want to disable pooling for local development, you can set `MREG_DB_POOL_ENABLED` to `False` in `local_settings.py`:
+
+```python
+MREG_DB_POOL_ENABLED = False
+```
+
+## Profiling
+
+mreg supports request and query profiling via [django-silk](https://github.com/jazzband/django-silk). Silk is an optional dependency in the `profile` dependency group (and also a part of the `dev` dependency group, thus is installed automatically in development environments). When enabled, Silk provides detailed insights into request performance, including SQL query analysis and optionally cProfile-based profiling of Python code.
+
+When enabled, Silk results are accessible in the web interface at http://127.0.0.1:8000/silk/ by default.
+
+### Enabling profiling
+
+Silk is included in the `dev` dependency group and is available automatically after `uv sync`. For deployments that need it without the full dev group (e.g. a profiling-enabled container image), use `uv sync --only-group profile`.
+
+Set `MREG_PROFILING_ENABLED=True` to activate Silk instrumentation. When enabled, Silk records every request and its associated SQL queries, which are viewable at `/silk/`.
+
+> [!WARNING]
+> Profiling adds overhead to every request. Only enable it in development or controlled environments, never in production.
+
+### Profiling configuration
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `MREG_PROFILING_ENABLED` | `False` | Enable Silk request/query instrumentation |
+| `MREG_SILKY_PYTHON_PROFILER` | `True` | Use cProfile for detailed per-request profiling (requires `MREG_PROFILING_ENABLED`) |
+| `MREG_SILKY_PYTHON_PROFILER_BINARY` | `True` | Save cProfile results to disk as `.prof` files for offline analysis |
+| `MREG_SILKY_PYTHON_PROFILER_RESULT_PATH` | `silk/profiles` | Directory to write `.prof` files into |
+| `MREG_SILKY_META` | `False` | Enable Silk meta-profiling (measures Silk's own overhead) |
+
+When `MREG_SILKY_PYTHON_PROFILER` is disabled, Silk still collects request/response data and timings, but not the detailed call-level profiling information.
+
+The `.prof` files written to `MREG_SILKY_PYTHON_PROFILER_RESULT_PATH` are standard cProfile format and can be opened with tools like `snakeviz` or Python's `pstats` module, in addition to the Silk UI.
+
 
 ## Contributing
 

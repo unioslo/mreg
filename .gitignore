@@ -54,6 +54,7 @@ coverage.xml
 *.cover
 .hypothesis/
 .pytest_cache/
+openapi.yml
 
 # Translations
 *.mo
@@ -117,3 +118,6 @@ mreg/.idea
 
 # Visual Studio Code
 .vscode
+
+# coverage files
+.coverage*

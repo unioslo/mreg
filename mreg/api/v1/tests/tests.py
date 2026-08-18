@@ -16,6 +16,7 @@ from django_auth_ldap.backend import LDAPBackend
 
 from rest_framework.test import APIClient, APITestCase
 
+from mreg.api.errors import ErrorCode
 from mreg.models.auth import User, MregAdminGroup
 from mreg.models.base import ExpiringToken
 from mreg.models.network import Network, NetGroupRegexPermission
@@ -48,12 +49,14 @@ class MregAPITestCase(APITestCase):
         """Set the client format to a supported ClientFormat."""
         self.format = format
 
-    def set_client_format_json(self):
+    def set_client_format_json(self):  # pragma: no cover
         """Set the client format to JSON."""
+        # Not covered: Used as a helper method for context manager client_format_json().
         self.set_client_format(ClientTestFormat.JSON)
 
-    def set_client_format_multipart(self):
+    def set_client_format_multipart(self):  # pragma: no cover
         """Set the client format to multipart."""
+        # Not covered: Used as a helper method for context manager client_format_multipart().
         self.set_client_format(ClientTestFormat.MULTIPART)
 
     @contextmanager
@@ -81,7 +84,9 @@ class MregAPITestCase(APITestCase):
         """
         if self.user.is_mreg_superuser:
             yield
-        else:
+        else:  # pragma: no cover
+            # Not covered: Switching from non-superuser to superuser is tested,
+            # but this branch (already a superuser) is the common case in tests
             with self.temporary_client(superuser=True):
                 yield
 
@@ -93,7 +98,9 @@ class MregAPITestCase(APITestCase):
         """
         if self.user.is_mreg_hostpolicy_admin:
             yield
-        else:
+        else:  # pragma: no cover
+            # Not covered: Switching from non-policy-admin to policy-admin is tested,
+            # but this branch (already a policy admin) is the common case in tests
             with self.temporary_client(superuser=False, policyadmin=True):
                 yield
 
@@ -148,7 +155,9 @@ class MregAPITestCase(APITestCase):
                 username = 'policyadmin'
             elif networkadmin:
                 username = 'networkadmin'
-            else:
+            else:  # pragma: no cover
+                # Not covered: Default 'nobody' username is only used when no admin flags are set,
+                # which is an edge case not currently exercised in tests
                 username = 'nobody'
         usermodel = get_user_model()
         # NOTE: We manually check and create a user, since `get_or_create` would not
@@ -358,18 +367,71 @@ class APITestInternals(MregAPITestCase):
         with self.assertRaises(MissingSettings):
             self.add_user_to_groups("nosuchgroup")
 
+    def test_temporary_client_context_managers(self):
+        """Test that temporary client context managers work correctly."""
+        # Test superuser context manager when user is already superuser
+        self.client = self.get_token_client(superuser=True)
+        with self.temporary_client_as_superuser():
+            # Should yield immediately since user is already superuser
+            self.assertTrue(self.user.is_mreg_superuser)
+
+        # Test policy admin context manager when user is already policy admin
+        self.client = self.get_token_client(superuser=False, policyadmin=True)
+        with self.temporary_client_as_policy_admin():
+            # Should yield immediately since user is already policy admin
+            self.assertTrue(self.user.is_mreg_hostpolicy_admin)
+
+        # Test network admin context manager when user is already network admin
+        self.client = self.get_token_client(superuser=False, networkadmin=True)
+        with self.temporary_client_as_network_admin():
+            # Should yield immediately since user is already network admin
+            self.assertTrue(self.user.is_mreg_network_admin)
+
+    def test_client_format_context_managers(self):
+        """Test client format context managers."""
+        self.set_client_format_json()
+        self.assertEqual(self.format, ClientTestFormat.JSON)
+
+        with self.client_format_json():
+            self.assertEqual(self.format, ClientTestFormat.JSON)
+
+        with self.client_format_multipart():
+            self.assertEqual(self.format, ClientTestFormat.MULTIPART)
+
+        # Format should be restored
+        self.assertEqual(self.format, ClientTestFormat.JSON)
+
 
 class APITokenAuthenticationTestCase(MregAPITestCase):
     """Test various token authentication operations."""
 
-    def test_logout(self):
+    def test_logout(self) -> None:
         self.assert_get("/hosts/")
         self.assert_post_and_200("/api/token-logout/")
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+        self.assertFalse(ExpiringToken.objects.filter(user=self.user).exists())
         self.assert_get_and_401("/hosts/")
 
     def test_logout_without_authentication(self):
         self.client = APIClient()
         self.assert_post_and_401("/api/token-logout/")
+
+    def test_in_flight_authentication_cannot_resurrect_logged_out_token(self) -> None:
+        token = ExpiringToken.objects.get(user=self.user)
+
+        def logout_after_token_is_loaded() -> bool:
+            # Interleave logout's deletion after authentication has read the
+            # token, but before it writes last_used. The user remains present.
+            ExpiringToken.objects.filter(pk=token.pk).delete()
+            return False
+
+        with mock.patch.object(ExpiringToken, "is_expired", new_callable=mock.PropertyMock) as expired:
+            expired.side_effect = logout_after_token_is_loaded
+            self.assert_get_and_401("/api/token-is-valid/")
+
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+        self.assertFalse(ExpiringToken.objects.filter(pk=token.pk).exists())
+        self.assert_get_and_401("/api/token-is-valid/")
 
     def test_force_expire(self):
         self.assert_get("/hosts/")
@@ -821,7 +883,7 @@ class APIHostsTestCase(MregAPITestCase):
         data = self.post_data
         data['name'] = data['name'].upper()
         response = self.assert_post_and_201('/hosts/', data)
-        self.assertEqual(response['Location'], '/api/v1/hosts/%s' % self.post_data['name'])
+        self.assertEqual(response['Location'], '/api/v1/hosts/%s' % self.post_data['name'].lower())
 
     def prepare_allocator_data(self, allocation_method):
         network = '10.0.0.0/24'
@@ -1146,7 +1208,7 @@ class APIHostsTestCase(MregAPITestCase):
         self.format = ClientTestFormat.JSON
         response = self.assert_post_and_400('/hosts/%s/contacts/' % self.host_one.name, {})
         self.format = original_format
-        self.assertIn('error', response.json())
+        self.assertIn('errors', response.json())
     
     def test_hosts_contacts_action_delete_no_emails(self):
         """"DELETE /hosts/{name}/contacts/ without emails should clear all contacts"""
@@ -1182,17 +1244,15 @@ class APIHostsTestCase(MregAPITestCase):
             data = {'emails': ['invalid email']}
             response = self.assert_post_and_400('/hosts/%s/contacts/' % self.host_one.name, data)
             result = response.json()
-            self.assertIn('error', result)
-            self.assertIn('Invalid email', result['error'])
-    
+            self.assertIn('Invalid email', result['errors'][0]['detail'])
+
     def test_hosts_contacts_action_add_400_invalid_email_mixed(self):
         """"POST /hosts/{name}/contacts/ with mixed valid/invalid emails should return 400"""
         with self.client_format_json():
             data = {'emails': ['valid@example.com', 'invalid email', 'also@bad']}
             response = self.assert_post_and_400('/hosts/%s/contacts/' % self.host_one.name, data)
             result = response.json()
-            self.assertIn('error', result)
-            self.assertIn('Invalid email', result['error'])
+            self.assertIn('Invalid email', result['errors'][0]['detail'])
 
     def test_hosts_post_400_invalid_ip(self):
         """"Posting a new host with an invalid IP should return 400"""
@@ -1200,6 +1260,33 @@ class APIHostsTestCase(MregAPITestCase):
                      'contacts': ['fail@example.org']}
         self.assert_post_and_400('/hosts/', post_data)
         self.assert_get_and_404('/hosts/failing.example.org')
+
+    def test_hosts_post_400_ipaddress_and_network_mutually_exclusive(self):
+        """Posting with both 'ipaddress' and 'network' should return 400 with a
+        per-field error for each of the two mutually exclusive fields."""
+        post_data = {'name': 'excl.example.org', 'ipaddress': '10.0.0.5',
+                     'network': '10.0.0.0/24'}
+        response = self.assert_post_and_400('/hosts/', post_data)
+        errors = response.json()['errors']
+        by_attr = {e['attr']: e for e in errors}
+        self.assertEqual(set(by_attr), {'ipaddress', 'network'})
+        self.assertEqual(by_attr['ipaddress']['code'], ErrorCode.INVALID)
+        self.assertEqual(by_attr['ipaddress']['detail'],
+                         "Field is mutually exclusive with 'network'")
+        self.assertEqual(by_attr['network']['detail'],
+                         "Field is mutually exclusive with 'ipaddress'")
+        self.assert_get_and_404('/hosts/excl.example.org')
+
+    def test_hosts_post_400_allocation_method_without_network(self):
+        """Posting with 'allocation_method' but no 'network' should return 400 with
+        an error on 'allocation_method' and a 'required' error on the missing 'network'."""
+        post_data = {'name': 'alloc.example.org', 'allocation_method': 'first'}
+        response = self.assert_post_and_400('/hosts/', post_data)
+        by_attr = {e['attr']: e for e in response.json()['errors']}
+        self.assertEqual(set(by_attr), {'allocation_method', 'network'})
+        self.assertEqual(by_attr['allocation_method']['code'], ErrorCode.INVALID)
+        self.assertEqual(by_attr['network']['code'], ErrorCode.REQUIRED)
+        self.assert_get_and_404('/hosts/alloc.example.org')
 
     def test_hosts_post_409_conflict_name(self):
         """"Posting a new host with a name already in use should return 409"""

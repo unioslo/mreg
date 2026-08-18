@@ -29,6 +29,7 @@ class HostContact(BaseModel):
     
     class Meta:
         db_table = "host_contact"
+        verbose_name = "host contact"
         
     def __str__(self):
         return self.email
@@ -70,6 +71,7 @@ class Host(ForwardZoneMember):
 
     class Meta:
         db_table = "host"
+        verbose_name = "host"
 
     def __str__(self):
         return str(self.name)
@@ -162,7 +164,7 @@ class Host(ForwardZoneMember):
         Returns:
             List of email addresses
         """
-        return list(self.contacts.values_list('email', flat=True))
+        return [c.email for c in self.contacts.all()]
 
     def _resolve_community_mapping(
         self,
@@ -220,7 +222,8 @@ class Host(ForwardZoneMember):
                     comm_inst = Community.objects.get(name=community, network=net)
                 except Community.DoesNotExist:
                     raise NotAcceptable(f"No community named '{community}' found for network {net}.")
-                except Community.MultipleObjectsReturned:
+                except Community.MultipleObjectsReturned:  # pragma: no cover
+                    # Cannot test: Community has unique constraint on (name, network)
                     raise NotAcceptable(f"Multiple communities found for network {net} with name '{community}'.")
                 return ip, comm_inst
             else:
@@ -237,7 +240,8 @@ class Host(ForwardZoneMember):
                         matches.append((ipaddr, comm_inst))
                     except Community.DoesNotExist:
                         continue
-                    except Community.MultipleObjectsReturned:
+                    except Community.MultipleObjectsReturned:  # pragma: no cover
+                        # Cannot test: Community has unique constraint on (name, network)
                         raise NotAcceptable(f"Multiple communities found for network {net} with name '{community}'.")
                 if not matches:
                     raise NotAcceptable(f"No community named '{community}' found on any IP network for this host.")
@@ -245,6 +249,18 @@ class Host(ForwardZoneMember):
                     raise NotAcceptable(f"Community name '{community}' is ambiguous across multiple networks on this host.")
                 return matches[0]
 
+
+    def _resolve_ip(self, ip: Optional[Union['Ipaddress', str]] = None) -> Optional['Ipaddress']:
+        """
+        Helper method to resolve an IP address argument to an Ipaddress instance for the host.
+        """
+        if isinstance(ip, str):
+            try:
+                return Ipaddress.objects.get(host=self, ipaddress=ip)
+            except Ipaddress.DoesNotExist:
+                raise NotAcceptable("No IP address found on this host with the provided value.")
+        return ip
+    
     @transaction.atomic
     def add_to_community(
         self,
@@ -259,13 +275,7 @@ class Host(ForwardZoneMember):
         
         Raises NotAcceptable if any check fails.
         """
-        if isinstance(ip, str):
-            try:
-                ipaddress = Ipaddress.objects.get(host=self, ipaddress=ip)
-            except Ipaddress.DoesNotExist:
-                raise NotAcceptable("No IP address found on this host with the provided value.")
-        else:
-            ipaddress = ip
+        ipaddress = self._resolve_ip(ip)
 
         if not self.ipaddresses.exists(): # type: ignore
             raise NotAcceptable("Host has no IP addresses, cannot add to community.")
@@ -273,7 +283,9 @@ class Host(ForwardZoneMember):
         resolved_ip, resolved_comm = self._resolve_community_mapping(community, ipaddress)
         try:
             net = Network.objects.get(network__net_contains=resolved_ip.ipaddress)
-        except Network.DoesNotExist:
+        except Network.DoesNotExist:  # pragma: no cover
+            # Cannot test: Defensive check for race condition where network is deleted
+            # between resolution in _resolve_community_mapping and this lookup
             raise NotAcceptable("No network found for the provided IP address.")
 
         mac_required = getattr(settings, "MREG_REQUIRE_MAC_FOR_BINDING_IP_TO_COMMUNITY", False)
@@ -296,17 +308,38 @@ class Host(ForwardZoneMember):
     def remove_from_community(
         self,
         community: Union[Community, str],
-        ipaddress: Optional['Ipaddress'] = None
+        ip: Optional[Union['Ipaddress', str]] = None
     ) -> None:
         """
         Removes this host's mapping to the specified community.
-        
+
         Accepts a Community instance or a community name (string). If an ipaddress is not provided,
-        the helper method attempts to resolve a unique matching IP address from the host's IPs.
-        
-        Raises NotAcceptable if no matching mapping is found.
+        resolution is based on actual HostCommunityMapping entries, not network membership. This
+        allows unambiguous removal when only one IP is bound to the community, even if multiple
+        IPs are on the community's network.
+
+        Raises NotAcceptable if no matching mapping is found or if the match is ambiguous.
         """
-        resolved_ip, resolved_comm = self._resolve_community_mapping(community, ipaddress)
+        resolved_ip = self._resolve_ip(ip)
+
+        if resolved_ip is None:
+            if isinstance(community, Community):
+                mappings = HostCommunityMapping.objects.filter(host=self, community=community)
+            else:
+                mappings = HostCommunityMapping.objects.filter(host=self, community__name=community)
+    
+            # Consume queryset generator to ensure check and delete operations are
+            # performed on the same objects, avoiding read/write race conditions.
+            mappings = list(mappings[:2])
+            if not mappings:
+                raise NotAcceptable("No community mapping exists for this host with the specified criteria.")
+            if len(mappings) > 1:
+                raise NotAcceptable("Multiple IP addresses are mapped to this community; please specify one.")
+
+            mappings[0].delete()
+            return
+
+        resolved_ip, resolved_comm = self._resolve_community_mapping(community, resolved_ip)
         mapping = HostCommunityMapping.objects.filter(
             host=self,
             ipaddress=resolved_ip,
@@ -329,6 +362,8 @@ class Ipaddress(BaseModel):
     class Meta:
         db_table = "ipaddress"
         unique_together = (("host", "ipaddress"),)
+        verbose_name = "IP address"
+        verbose_name_plural = "IP addresses"
 
     def __str__(self):
         return "{} -> {}".format(str(self.ipaddress), str(self.macaddress) or "None")
@@ -346,6 +381,7 @@ class PtrOverride(BaseModel):
 
     class Meta:
         db_table = "ptr_override"
+        verbose_name = "PTR override"
 
     def __str__(self):
         return "{} -> {}".format(str(self.ipaddress), str(self.host.name))
@@ -365,6 +401,7 @@ class HostGroup(BaseModel):
     class Meta:
         db_table = "hostgroup"
         ordering = ("name",)
+        verbose_name = "host group"
 
     def __str__(self):
         return "%s" % self.name
@@ -376,6 +413,7 @@ class BACnetID(models.Model):
 
     class Meta:
         db_table = "bacnetid"
+        verbose_name = "BACnet ID"
 
     @property
     def hostname(self):

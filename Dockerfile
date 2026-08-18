@@ -1,5 +1,5 @@
 # build stage
-FROM python:3.12-alpine AS builder
+FROM python:3.14-alpine AS builder
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
@@ -12,8 +12,13 @@ RUN apk update \
 # COPY will unpack the contents of source directories into the target directory,
 # and we need to keep the .git directory intact.
 # The workaround is to copy everything, but limit it with .dockerignore.
-COPY --from=ghcr.io/astral-sh/uv:0.6.16 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /uvx /bin/
 COPY . .
+# Tracked files excluded by .dockerignore look deleted to git, which makes
+# setuptools_scm report a dirty version. Hide them from git.
+RUN set -o pipefail \
+    && git ls-files --cached --ignored --exclude-from=.dockerignore -z \
+    | xargs -0 -r git update-index --skip-worktree
 # Build and install dependencies
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-editable --no-dev
@@ -21,13 +26,16 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ENTRYPOINT [ "/bin/sh" ]
 
 # final stage
-FROM python:3.12-alpine
+FROM python:3.14-alpine
 EXPOSE 8000
 
 WORKDIR /app
 
 # Don't allow uv to download anything
 ENV UV_OFFLINE=1
+
+# Use the copied virtual environment for direct Python commands too
+ENV PATH="/app/.venv/bin:$PATH"
 
 # Copy over venv with all installed dependencies
 COPY --from=builder /app/.venv /app/.venv
@@ -37,11 +45,11 @@ COPY entrypoint* manage.py /app/
 COPY mreg /app/mreg/
 COPY mregsite /app/mregsite/
 COPY hostpolicy /app/hostpolicy/
-COPY --from=ghcr.io/astral-sh/uv:0.6.16 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /uvx /bin/
 RUN apk update && apk upgrade \
     && apk add libldap vim findutils \
     && rm -rf /var/cache/apk/* \
     && mkdir -p /app/logs \
     && chmod a+x /app/entrypoint*
 
-CMD /app/entrypoint.sh
+CMD ["/app/entrypoint.sh"]

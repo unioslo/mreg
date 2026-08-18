@@ -89,7 +89,11 @@ class HostPolicyRoleTestCase(MregAPITestCase):
         post_data = {'name': 'test', 'description': 'desc'}
         self.assert_post(self.basepath, post_data)
         post_data = {'name': 'TEST', 'description': 'desc'}
-        self.assert_post_and_409(self.basepath, post_data)
+        response = self.assert_post_and_409(self.basepath, post_data)
+        
+        error = response.json()
+        self.assertEqual(error["type"], "client_error")
+        self.assertIn("name 'test' already in use", error["errors"][0]["detail"])
 
     def test_rename_to_name_in_use_400_bad_request(self):
         """Rename to a name in use should return 400"""
@@ -175,9 +179,10 @@ class HostPolicyRoleAtoms(MregAPITestCase):
     basepath = '/api/v1/hostpolicy/roles/'
     m2m_field = 'atoms'
     membercls = HostPolicyAtom
+    member_display_name = "Atom"
 
-    def baseurl(self, middel):
-        return f'{self.basepath}{middel}/{self.m2m_field}/'
+    def baseurl(self, middle: str) -> str:
+        return f"{self.basepath}{middle}/{self.m2m_field}/"
 
     def setUp(self):
         """Define the test client and other test variables."""
@@ -222,6 +227,22 @@ class HostPolicyRoleAtoms(MregAPITestCase):
         self.target_one.refresh_from_db()
         self.assertEqual(getattr(self.role_one, self.m2m_field).count(), 0)
 
+    def test_remove_nonexistent_member_404_not_found(self):
+        """Trying to remove a Host or Atom that does not exist raises a clear 404 error."""
+        member_name = 'nonexistent_atom'
+        response = self.assert_delete_and_404(self.m2m_url + member_name)
+        detail = response.json()['errors'][0]['detail']
+        self.assertIn(member_name, detail)
+        self.assertEqual(detail, f"{self.member_display_name} '{member_name}' does not exist.")
+
+    def test_remove_non_member_404_not_found(self):
+        """Trying to remove a Host or Atom that is not a member of a role raises a clear 404 error."""
+        response = self.assert_delete_and_404(self.m2m_url + self.target_one.name)
+        detail = response.json()['errors'][0]['detail']
+        self.assertIn(self.target_one.name, detail)
+        self.assertIn(self.role_one.name, detail)
+        self.assertEqual(detail, f"'{self.target_one.name}' is not a member of '{self.role_one.name}'.")
+
 
 class HostPolicyRoleAtomsAsAdmin(HostPolicyRoleAtoms,
                                  HostPolicyAdminRights):
@@ -231,6 +252,7 @@ class HostPolicyRoleAtomsAsAdmin(HostPolicyRoleAtoms,
 class HostPolicyRoleHosts(HostPolicyRoleAtoms):
     m2m_field = 'hosts'
     membercls = Host
+    member_display_name = "Host"
 
 
 class HostPolicyRoleHostsAsAdmin(HostPolicyRoleHosts,

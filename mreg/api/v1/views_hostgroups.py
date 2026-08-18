@@ -1,15 +1,17 @@
 
+from abc import ABC
+
 from django.contrib.auth.models import Group
 from django.db.models import Prefetch
 
-from rest_framework import status
-from rest_framework.response import Response
+from rest_framework.exceptions import NotFound
+from typing_extensions import override
 
+from mreg.api.errors import Conflict
 from mreg.api.permissions import (HostGroupPermission,
                                   IsSuperOrGroupAdminOrReadOnly)
 from mreg.models.host import Host, HostGroup
 from mreg.models.auth import User
-
 from mreg.mixins import LowerCaseLookupMixin
 
 from . import serializers
@@ -82,9 +84,9 @@ class HostGroupList(HostGroupLogMixin, LowerCaseLookupMixin, MregListCreateAPIVi
     lookup_field = 'name'
 
     def post(self, request, *args, **kwargs):
-        if self.get_object_from_request(request):
-            content = {'ERROR': 'hostgroup name already in use'}
-            return Response(content, status=status.HTTP_409_CONFLICT)
+        existing = self.get_object_from_request(request)
+        if existing:
+            raise Conflict(f"hostgroup name '{existing.name}' already in use")
         return super().post(request, *args, **kwargs)
 
 
@@ -105,14 +107,12 @@ class HostGroupDetail(LowerCaseLookupMixin, HostGroupPermissionsUpdateDestroy):
     lookup_field = 'name'
 
 
-class HostGroupM2MList(M2MList, HostGroupPermissionsListCreateAPIView):
-
+class HostGroupM2MList(M2MList, HostGroupPermissionsListCreateAPIView, ABC):
     lookup_field = 'name'
     cls = HostGroup
 
 
-class HostGroupM2MDetail(M2MDetail, HostGroupPermissionsUpdateDestroy):
-
+class HostGroupM2MDetail(M2MDetail, HostGroupPermissionsUpdateDestroy, ABC):
     cls = HostGroup
 
 
@@ -144,7 +144,8 @@ class HostGroupGroupsDetail(HostGroupM2MDetail):
 
     serializer_class = serializers.HostGroupSerializer
     m2m_field = 'groups'
-    lookup_field = 'group'
+    lookup_field = 'name'
+    lookup_url_kwarg = 'group'
 
 
 class HostGroupHostsList(HostGroupM2MList):
@@ -175,7 +176,8 @@ class HostGroupHostsDetail(HostGroupM2MDetail):
 
     serializer_class = serializers.GroupSerializer
     m2m_field = 'hosts'
-    lookup_field = 'host'
+    lookup_field = 'name'
+    lookup_url_kwarg = 'host'
 
 
 class HostGroupOwnersList(HostGroupM2MList):
@@ -207,4 +209,17 @@ class HostGroupOwnersDetail(HostGroupM2MDetail):
 
     serializer_class = serializers.GroupSerializer
     m2m_field = 'owners'
-    lookup_field = 'owner'
+    lookup_field = 'name'
+    lookup_url_kwarg = 'owner'
+
+    @override
+    def member_not_found(self, model, lookup_value) -> NotFound:
+        """Return a NotFound response when the specified owner is not found."
+
+        Owners are a special case, since they are not necessarily existing Group
+        instances, but can be created ad-hoc.
+
+        Overridden to remove check for global Group existence when determining
+        404 error message.
+        """
+        return NotFound(f"'{lookup_value}' is not an owner of '{self.object.name}'.")

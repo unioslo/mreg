@@ -17,7 +17,7 @@ from mreg.models.network import Network, NetGroupRegexPermission, NetworkExclude
 
 from mreg.utils import (nonify, normalize_mac)
 from mreg.validators import (validate_keys, validate_normalizeable_mac_address)
-from mreg.api.errors import ValidationError409
+from mreg.api.errors import Conflict
 
 
 class ValidationMixin:
@@ -35,11 +35,16 @@ class CommunitySerializer(serializers.ModelSerializer):
     # Members are all the hosts that have this community assigned.
     hosts = serializers.SerializerMethodField(read_only=True)
     global_name = serializers.SerializerMethodField(read_only=True)
+    network_cidr = serializers.SerializerMethodField(read_only=True)
 
-    def get_hosts(self, obj):
-        return list(obj.hosts.values_list("name", flat=True))
+    def get_network_cidr(self, obj) -> str:
+        return str(obj.network.network)
 
-    def get_global_name(self, obj):
+    def get_hosts(self, obj) -> list[str]:
+        # values_list() would bypass the prefetched membership queryset.
+        return [host.name for host in obj.hosts.all()]
+
+    def get_global_name(self, obj) -> str | None:
         # Only map if the setting is enabled.
         if not getattr(settings, "MREG_MAP_GLOBAL_COMMUNITY_NAMES", False):
             return None
@@ -77,7 +82,7 @@ class CommunitySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Community
-        fields = ['id', 'name', 'description', 'network', 'hosts', 'global_name', 'created_at', 'updated_at']
+        fields = ['id', 'name', 'description', 'network', 'network_cidr', 'hosts', 'global_name', 'created_at', 'updated_at']
         read_only_fields = ['network'] 
 
 
@@ -166,7 +171,7 @@ class IpaddressSerializer(ValidationMixin, serializers.ModelSerializer):
             if inuse_set.exists():
                 ips = inuse_set.values_list('ipaddress', flat=True)
                 msg = "macaddress already in use by: " + ", ".join(ips)
-                raise ValidationError409(msg)
+                raise Conflict(msg)
 
         data = super().validate(data)
         _validate_ip_not_in_network_excluded_range(data.get('ipaddress'))
@@ -250,6 +255,8 @@ class HistorySerializer(serializers.ModelSerializer):
 
 
 class BACnetIDSerializer(serializers.ModelSerializer):
+    hostname = serializers.CharField(read_only=True)
+
     class Meta:
         model = BACnetID
         fields = ('id', 'host', 'hostname',)
@@ -267,6 +274,32 @@ class HostContactSerializer(serializers.ModelSerializer):
         model = HostContact
         fields = ('id', 'email', 'created_at', 'updated_at')
         read_only_fields = ('id', 'created_at', 'updated_at')
+
+
+class HostContactMutationSerializer(serializers.Serializer):
+    emails = serializers.ListField(child=serializers.EmailField(), required=False)
+
+
+class HostContactMutationResponseSerializer(serializers.Serializer):
+    added = serializers.ListField(child=serializers.EmailField(), required=False)
+    already_exists = serializers.ListField(child=serializers.EmailField(), required=False)
+    removed = serializers.ListField(child=serializers.EmailField(), required=False)
+    not_found = serializers.ListField(child=serializers.EmailField(), required=False)
+    error = serializers.CharField(required=False)
+
+
+class DhcpHostSerializer(serializers.Serializer):
+    host__name = serializers.CharField()
+    ipaddress = serializers.IPAddressField()
+    macaddress = serializers.CharField()
+    host__zone__name = serializers.CharField(allow_null=True, required=False)
+
+
+class DhcpV6HostByV4Serializer(serializers.Serializer):
+    host__name = serializers.CharField()
+    host__zone__name = serializers.CharField(allow_null=True, required=False)
+    ipaddress = serializers.IPAddressField(protocol="IPv6")
+    macaddress = serializers.CharField()
 
 
 class HostCommunityMappingSerializer(serializers.ModelSerializer):
@@ -357,9 +390,9 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
         name = data.get('name')
         if name:
             if Cname.objects.filter(name=name).exists():
-                raise ValidationError409("CNAME record exists for {}".format(name))
+                raise Conflict("CNAME record exists for {}".format(name))
             if Host.objects.filter(name=name).exists():
-                raise ValidationError409("Host already exists with name {}".format(name))
+                raise Conflict("Host already exists with name {}".format(name))
 
         # Don't pop 'contact' here - let create/update handle it from validated_data
         # since it's a defined field that DRF will deserialize properly
@@ -580,9 +613,19 @@ class NetworkExcludedRangeSerializer(ValidationMixin, serializers.ModelSerialize
 
 
 class NetGroupRegexPermissionSerializer(ValidationMixin, serializers.ModelSerializer):
+    range = serializers.CharField()
+
     class Meta:
         model = NetGroupRegexPermission
-        fields = '__all__'
+        fields = (
+            'id',
+            'created_at',
+            'updated_at',
+            'group',
+            'range',
+            'regex',
+            'labels',
+        )
 
 
 class BaseZoneSerializer(ValidationMixin, serializers.ModelSerializer):
@@ -640,6 +683,11 @@ class ReverseZoneDelegationSerializer(BaseZoneDelegationSerializer):
 
     class Meta(BaseZoneSerializer.Meta):
         model = ReverseZoneDelegation
+
+
+class ForwardZoneByHostnameSerializer(serializers.Serializer):
+    zone = ForwardZoneSerializer(required=False)
+    delegation = ForwardZoneDelegationSerializer(required=False)
 
 
 class GroupSerializer(serializers.ModelSerializer):
@@ -817,6 +865,7 @@ class NetworkPolicyAttributeSerializer(serializers.ModelSerializer):
 
 
 class NetworkSerializer(ValidationMixin, serializers.ModelSerializer):
+    network = serializers.CharField()
     excluded_ranges = NetworkExcludedRangeSerializer(many=True, read_only=True)
     
     # Expand the entire policy object
@@ -825,5 +874,20 @@ class NetworkSerializer(ValidationMixin, serializers.ModelSerializer):
 
     class Meta:
         model = Network
-        fields = '__all__'
-
+        fields = (
+            'id',
+            'excluded_ranges',
+            'policy',
+            'communities',
+            'created_at',
+            'updated_at',
+            'network',
+            'description',
+            'vlan',
+            'dns_delegated',
+            'category',
+            'location',
+            'frozen',
+            'reserved',
+            'max_communities',
+        )
