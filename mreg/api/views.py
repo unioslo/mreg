@@ -15,7 +15,7 @@ from django.contrib.auth.models import update_last_login
 from django_auth_ldap.backend import LDAPBackend
 from rest_framework import serializers, status
 from rest_framework.authtoken.views import ObtainAuthToken
-from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied
+from rest_framework.exceptions import AuthenticationFailed, NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -32,7 +32,11 @@ from prometheus_client import (
 )
 
 from mreg.__about__ import __version__ as mreg_version
-from mreg.api.permissions import IsSuperOrNetworkAdminMember
+from mreg.api.permissions import (
+    IsAuthenticatedWithPolicy,
+    IsSuperOrNetworkAdminMember,
+    UserInfoPermission,
+)
 from mreg.api.serializers import (
     HealthHeartbeatSerializer,
     MetaVersionsSerializer,
@@ -161,7 +165,7 @@ class TokenLogout(APIView):
 
 
 class TokenIsValid(APIView):
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAuthenticatedWithPolicy,)
 
     @extend_schema(responses={status.HTTP_200_OK: None})
     def get(self, request: Request):
@@ -174,7 +178,7 @@ class TokenIsValid(APIView):
 
 
 class UserInfo(APIView):
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (UserInfoPermission,)
 
     @extend_schema(
         parameters=[
@@ -197,8 +201,6 @@ class UserInfo(APIView):
         target_user = req_user
 
         if username and username != req_user.username:
-            if not (req_user.is_mreg_superuser_or_admin or req_user.is_mreg_hostgroup_admin):
-                raise PermissionDenied("You do not have permission to view other users' details.")
             try:
                 target_user = User.objects.get(username=username)
             except User.DoesNotExist:
@@ -256,7 +258,7 @@ class UserInfo(APIView):
 ### Introspection views
 ###
 class MregVersion(APIView):
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAuthenticatedWithPolicy,)
 
     @extend_schema(responses={status.HTTP_200_OK: MregVersionSerializer})
     def get(self, request: Request):
@@ -288,6 +290,8 @@ class MetaVersions(APIView):
 
 
 class HealthHeartbeat(APIView):
+    permission_classes = (IsAuthenticated,)
+
     @extend_schema(responses={status.HTTP_200_OK: HealthHeartbeatSerializer})
     def get(self, request: Request):
         uptime = int(time.time() - start_time)
@@ -299,6 +303,8 @@ class HealthHeartbeat(APIView):
 
 
 class HealthLDAP(APIView):
+    permission_classes = (IsAuthenticated,)
+
     @extend_schema(
         responses={
             status.HTTP_200_OK: None,

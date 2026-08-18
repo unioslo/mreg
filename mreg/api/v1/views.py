@@ -17,12 +17,13 @@ from rest_framework.views import APIView
 
 from mreg.api.errors import Conflict, ErrorCode
 from mreg.api.responses import created_response
+from mreg.api.treetop import policy_enforcement_enabled
 from mreg.api.permissions import (
-    IsAuthenticatedAndReadOnly,
+    HostContactsPermission,
+    IsNetworkAdminOrReadOnly,
     IsGrantedNetGroupRegexPermission,
     IsGrantedReservedAddressPermission,
     IsSuperOrAdminOrReadOnly,
-    IsSuperOrNetworkAdminMember,
 )
 from mreg.mixins import LowerCaseLookupMixin
 from mreg.models.base import History, NameServer
@@ -551,7 +552,12 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
     """
 
     policy_resource_kind = "Host"
-    policy_actions = {"read": "host_contacts_read"}
+    policy_actions = {
+        "read": "host_contacts_read",
+        "create": "host_contacts_create",
+        "delete": "host_contacts_delete",
+    }
+    permission_classes = (HostContactsPermission,)
 
     def get_host(self, name):
         """Get the host object by name."""
@@ -942,7 +948,7 @@ class NetworkList(MregListCreateAPIView):
 
     queryset = Network.objects.all().prefetch_related("excluded_ranges")
     serializer_class = NetworkSerializer
-    permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
+    permission_classes = (IsNetworkAdminOrReadOnly,)
     lookup_field = "network"
     location_lookup_safe = "/:"
     filterset_class = NetworkFilterSet
@@ -966,7 +972,7 @@ class NetworkDetail(MregRetrieveUpdateDestroyAPIView):
 
     queryset = Network.objects.all()
     serializer_class = NetworkSerializer
-    permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
+    permission_classes = (IsNetworkAdminOrReadOnly,)
 
     lookup_field = "network"
     location_lookup_safe = "/:"
@@ -1011,7 +1017,7 @@ class NetworkExcludedRangeList(MregListCreateAPIView):
     """
 
     serializer_class = NetworkExcludedRangeSerializer
-    permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
+    permission_classes = (IsNetworkAdminOrReadOnly,)
 
     def get_queryset(self):
         """
@@ -1037,7 +1043,7 @@ class NetworkExcludedRangeDetail(MregRetrieveUpdateDestroyAPIView):
     """
 
     serializer_class = NetworkExcludedRangeSerializer
-    permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
+    permission_classes = (IsNetworkAdminOrReadOnly,)
     lookup_field = "pk"
 
     def get_queryset(self):
@@ -1226,6 +1232,11 @@ class NetGroupRegexPermissionList(MregListCreateAPIView):
     permission_classes = (IsSuperOrAdminOrReadOnly,)
     filterset_class = NetGroupRegexPermissionFilterSet
 
+    def post(self, request, *args, **kwargs):
+        if policy_enforcement_enabled():
+            raise Conflict("NetGroupRegexPermission is bundle-managed while TreeTop enforcement is enabled.")
+        return super().post(request, *args, **kwargs)
+
 
 class NetGroupRegexPermissionDetail(MregRetrieveUpdateDestroyAPIView):
     """ """
@@ -1233,6 +1244,24 @@ class NetGroupRegexPermissionDetail(MregRetrieveUpdateDestroyAPIView):
     queryset = NetGroupRegexPermission.objects.all().order_by("id")
     serializer_class = NetGroupRegexPermissionSerializer
     permission_classes = (IsSuperOrAdminOrReadOnly,)
+
+    def _reject_bundle_managed_write(self):
+        raise Conflict("NetGroupRegexPermission is bundle-managed while TreeTop enforcement is enabled.")
+
+    def put(self, request, *args, **kwargs):
+        if policy_enforcement_enabled():
+            return self._reject_bundle_managed_write()
+        return super().put(request, *args, **kwargs)
+
+    def patch(self, request, *args, **kwargs):
+        if policy_enforcement_enabled():
+            return self._reject_bundle_managed_write()
+        return super().patch(request, *args, **kwargs)
+
+    def delete(self, request, *args, **kwargs):
+        if policy_enforcement_enabled():
+            return self._reject_bundle_managed_write()
+        return super().delete(request, *args, **kwargs)
 
 
 def _get_iprange(kwargs):
