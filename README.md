@@ -231,6 +231,9 @@ By default, the dotenv file is expected to be located at the project root with t
 | `MREG_POLICY_ROLLOUT_MAX_MISMATCH_RATE` | `0.001` | Maximum accepted mismatch ratio |
 | `MREG_POLICY_ROLLOUT_MAX_ERROR_RATE` | `0.001` | Maximum accepted policy error ratio |
 
+TreeTop bundle generation reads the three existing MREG policy endpoints with
+`MREG_API_BASE_URL` and `MREG_API_TOKEN`; see [the policy documentation](docs/policies.md#bundle-source-and-build).
+
 ### Network Policy Configuration
 
 | Variable | Default | Description |
