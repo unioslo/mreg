@@ -214,7 +214,7 @@ By default, the dotenv file is expected to be located at the project root with t
 | `MREG_REQUESTS_THRESHOLD_VERY_SLOW` | `5000` | Very slow request threshold (ms) |
 | `MREG_REQUESTS_LOG_LEVEL_VERY_SLOW` | `CRITICAL` | Log level for very slow requests |
 
-### TreeTop Policy Parity
+### TreeTop Authorization
 
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
