@@ -510,6 +510,18 @@ formatting = [
 ]
 
 [[package]]
+name = "django-types"
+version = "0.24.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "types-psycopg2" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d7/7b/8e05b8631fa7de84038d4f24fa57e983107aff889a6d88a9c40a21e15d1c/django_types-0.24.0.tar.gz", hash = "sha256:af903de8b9ee963b7594459a7a20cb8eaaab176ae2b3244ecaa089e0c570b0d1", size = 208426, upload-time = "2026-04-22T22:19:01.999Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2f/ab/f5c37ecc08c396df62579246597796697b58253c8b30206870e8d0f644d0/django_types-0.24.0-py3-none-any.whl", hash = "sha256:ddb478ca733e0dde5475118dd59ab340156980f9659fd92de2083326ae96100a", size = 379436, upload-time = "2026-04-22T22:19:03.368Z" },
+]
+
+[[package]]
 name = "djangorestframework"
 version = "3.18.3"
 source = { registry = "https://pypi.org/simple" }
@@ -757,6 +769,7 @@ ci = [
     { name = "coverage" },
     { name = "coveralls" },
     { name = "django-silk", extra = ["formatting"] },
+    { name = "django-types" },
     { name = "inline-snapshot" },
     { name = "pytest" },
     { name = "pytest-django" },
@@ -768,6 +781,7 @@ ci = [
 dev = [
     { name = "coverage" },
     { name = "django-silk", extra = ["formatting"] },
+    { name = "django-types" },
     { name = "inline-snapshot" },
     { name = "pytest" },
     { name = "pytest-django" },
@@ -812,6 +826,7 @@ ci = [
     { name = "coverage", extras = ["toml"] },
     { name = "coveralls" },
     { name = "django-silk", extras = ["formatting"], specifier = ">=5.5.0" },
+    { name = "django-types", specifier = ">=0.24.0" },
     { name = "inline-snapshot", specifier = ">=0.35.4" },
     { name = "pytest" },
     { name = "pytest-django" },
@@ -823,6 +838,7 @@ ci = [
 dev = [
     { name = "coverage", extras = ["toml"] },
     { name = "django-silk", extras = ["formatting"], specifier = ">=5.5.0" },
+    { name = "django-types", specifier = ">=0.24.0" },
     { name = "inline-snapshot", specifier = ">=0.35.4" },
     { name = "pytest" },
     { name = "pytest-django" },
@@ -1504,6 +1520,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f4/8f/4583099c74623e04610d9df01ff58a9217935e88fdbd4b14167ebe99c134/typer-0.29.3.tar.gz", hash = "sha256:8189a53bb9684dc551e0b61e71904b323214884f2eb14bfe71aa859ae980d10a", size = 205982, upload-time = "2026-11-26T08:20:50.693Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d9/43/a3e7ce867dc4fa852f4223ada99d29bc9ba5faf32496b63ec587cd10a0d7/typer-0.29.3-py3-none-any.whl", hash = "sha256:1fd37275046faecc86caa2e0e313978c10db71533fc0fe1a48f4e03a60efc23c", size = 121082, upload-time = "2026-11-26T08:20:49.527Z" },
+]
+
+[[package]]
+name = "types-psycopg2"
+version = "2.9.21.20261030"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/99/9d/3d22bd79e5777d6bb11042d5853cfe41617e40aebea5272b048aef070872/types_psycopg2-2.9.21.20261030.tar.gz", hash = "sha256:7850716d731d6bf45c53f2d26179e2bcf7273d1d3acfd56b0201adc1dec4ba20", size = 27973, upload-time = "2026-10-30T07:50:27.642Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8f/23/eb7f937f9f9346097a31d243b74cc3d23e4d8cc777916cef4a89bfafa6b5/types_psycopg2-2.9.21.20261030-py3-none-any.whl", hash = "sha256:e51ed54722bc7bc3cfb635a8623d9915d1816ed789c926c40b5f61d5f417a4ab", size = 25041, upload-time = "2026-10-30T07:50:26.781Z" },
 ]
 
 [[package]]
