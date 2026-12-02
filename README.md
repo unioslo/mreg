@@ -11,7 +11,7 @@ Keycloak access tokens with LDAP authorization.
 
 ### Prerequisites
 
-The default Docker image and Python 3.14+ installations use Django 6.1, which requires PostgreSQL 15 or newer.
+The default Docker image and Python 3.14+ installations require Django 6.1.4 or later in the 6.1 series and PostgreSQL 15 or newer.
 
 If you want to set up your own PostgreSQL server by installing the necessary packages manually, you might need to install dependencies for setting up the citext extension. On Fedora, the package is called [`postgresql-contrib`](https://packages.fedoraproject.org/pkgs/postgresql/postgresql-contrib/).
 
