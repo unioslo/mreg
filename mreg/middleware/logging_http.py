@@ -206,7 +206,7 @@ class LoggingMiddleware:
         )
 
         # Capture the exception with Sentry and add context
-        with sentry_sdk.push_scope() as scope:
+        with sentry_sdk.new_scope() as scope:
             scope.set_user({"username": username})
             scope.set_extra("method", request.method)
             scope.set_extra("user_agent", user_agent)

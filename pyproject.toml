@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "mreg"
 requires-python = ">=3.14"
 dependencies = [
-    "Django>=6.1,<6.2",
+    "Django>=6.1.4,<6.2",
     "djangorestframework>=3.18.3,<3.19",
     "django-auth-ldap>=5.2.0",
     "PyJWT[crypto]>=2.15.1,<3",
