@@ -166,7 +166,7 @@ class HostFilterSet(filters.FilterSet):
     zone__name = filters.CharFilter(field_name="zone_id__name")
     ip_range = filters.CharFilter(
         method="filter_ip_range",
-        help_text="Hosts with an IP in this IPv4 or IPv6 CIDR; no registered network is required.",
+        help_text="Hosts with an IP address in this IPv4 or IPv6 CIDR.",
     )
     
     # Backward compatibility: alias host__contact to host__contacts__email

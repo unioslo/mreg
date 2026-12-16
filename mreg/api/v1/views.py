@@ -387,12 +387,17 @@ def _host_prefetcher(qs):
 
 class HostList(HostPermissionsListCreateAPIView):
     """
-    get:
-    Lists complete host records. Filter by ip_range (any IPv4 or IPv6 CIDR)
-    or name__in (comma-separated hostnames).
+    List complete host records.
 
-    post:
-    Create a new host object. Allows posting with IP address in data.
+    Use `ip_range` to find hosts with an address in any IPv4 or IPv6 CIDR.
+    The CIDR does not need to match a registered network.
+    Use `name__in` for a comma-separated list of hostnames.
+
+    ```http
+    GET /api/v1/hosts/?ip_range=158.36.188.0/23
+    GET /api/v1/hosts/?ip_range=2001:db8::/48
+    GET /api/v1/hosts/?name__in=host1.example.org,host2.example.org
+    ```
     """
 
     queryset = Host.objects.get_queryset().order_by("id")
@@ -403,6 +408,7 @@ class HostList(HostPermissionsListCreateAPIView):
         return _host_prefetcher(super().get_queryset())
 
     def post(self, request, *args, **kwargs):
+        """Create a host, optionally with an IP address."""
         community = None
         if "network_community" in request.data:
             community_id = request.data.pop("network_community")
