@@ -7,6 +7,9 @@ An associated project for a command line interface using the mreg API is availab
 See [Authentication](docs/authentication.md) for local API tokens and optional
 Keycloak access tokens with LDAP authorization.
 
+Browse the API documentation on your MREG server at `/docs/` (Swagger UI)
+or `/docs/redoc/` (ReDoc).
+
 ## Getting Started
 
 ### Prerequisites
