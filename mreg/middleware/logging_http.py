@@ -49,7 +49,7 @@ class LoggingMiddleware:
  
         try:
             response = self.get_response(request)
-        except Exception as e: # pragma: no cover (this is somewhat tricky to properly test)
+        except Exception as e:
             self.log_exception(request, e, start_time)
             raise
 

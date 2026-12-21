@@ -454,6 +454,7 @@ namespace MREG {
         "community_update",
         "create_label",
         "delete_label",
+        "dns_name_update",
         "dns_underscore_admin_access",
         "dns_wildcard_admin_access",
         "edit_label",

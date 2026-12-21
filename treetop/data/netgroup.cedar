@@ -12,6 +12,8 @@ permit (
         MREG::Action::"ipaddress_create",
         MREG::Action::"ipaddress_update",
         MREG::Action::"ipaddress_delete",
+        MREG::Action::"cname_update",
+        MREG::Action::"cname_delete",
         MREG::Action::"hinfo_create",
         MREG::Action::"hinfo_update",
         MREG::Action::"hinfo_delete",
@@ -24,9 +26,6 @@ permit (
         MREG::Action::"naptr_create",
         MREG::Action::"naptr_update",
         MREG::Action::"naptr_delete",
-        MREG::Action::"name_server_create",
-        MREG::Action::"name_server_update",
-        MREG::Action::"name_server_delete",
         MREG::Action::"ptr_override_create",
         MREG::Action::"ptr_override_update",
         MREG::Action::"ptr_override_delete",
@@ -54,10 +53,7 @@ when {
 @id("MREG.generated.netgroup_hostname_72fdb3c3e854")
 permit (
     principal in MREG::Group::"dummygroup",
-    action in
-        [MREG::Action::"cname_create",
-        MREG::Action::"cname_update",
-        MREG::Action::"cname_delete"],
+    action == MREG::Action::"cname_create",
     resource is MREG::Cname
 )
 when {
@@ -77,6 +73,8 @@ permit (
         MREG::Action::"ipaddress_create",
         MREG::Action::"ipaddress_update",
         MREG::Action::"ipaddress_delete",
+        MREG::Action::"cname_update",
+        MREG::Action::"cname_delete",
         MREG::Action::"hinfo_create",
         MREG::Action::"hinfo_update",
         MREG::Action::"hinfo_delete",
@@ -89,9 +87,6 @@ permit (
         MREG::Action::"naptr_create",
         MREG::Action::"naptr_update",
         MREG::Action::"naptr_delete",
-        MREG::Action::"name_server_create",
-        MREG::Action::"name_server_update",
-        MREG::Action::"name_server_delete",
         MREG::Action::"ptr_override_create",
         MREG::Action::"ptr_override_update",
         MREG::Action::"ptr_override_delete",
@@ -124,10 +119,7 @@ when {
 @id("MREG.generated.netgroup_hostname_06d46be4843b")
 permit (
     principal in MREG::Group::"testgroup",
-    action in
-        [MREG::Action::"cname_create",
-        MREG::Action::"cname_update",
-        MREG::Action::"cname_delete"],
+    action == MREG::Action::"cname_create",
     resource is MREG::Cname
 )
 when {
@@ -147,6 +139,8 @@ permit (
         MREG::Action::"ipaddress_create",
         MREG::Action::"ipaddress_update",
         MREG::Action::"ipaddress_delete",
+        MREG::Action::"cname_update",
+        MREG::Action::"cname_delete",
         MREG::Action::"hinfo_create",
         MREG::Action::"hinfo_update",
         MREG::Action::"hinfo_delete",
@@ -159,9 +153,6 @@ permit (
         MREG::Action::"naptr_create",
         MREG::Action::"naptr_update",
         MREG::Action::"naptr_delete",
-        MREG::Action::"name_server_create",
-        MREG::Action::"name_server_update",
-        MREG::Action::"name_server_delete",
         MREG::Action::"ptr_override_create",
         MREG::Action::"ptr_override_update",
         MREG::Action::"ptr_override_delete",
@@ -189,10 +180,7 @@ when {
 @id("MREG.generated.netgroup_hostname_39b7f3522b17")
 permit (
     principal in MREG::Group::"webadmins",
-    action in
-        [MREG::Action::"cname_create",
-        MREG::Action::"cname_update",
-        MREG::Action::"cname_delete"],
+    action == MREG::Action::"cname_create",
     resource is MREG::Cname
 )
 when {
@@ -207,13 +195,13 @@ permit (
         [MREG::Action::"community_create",
         MREG::Action::"community_update",
         MREG::Action::"community_delete",
-        MREG::Action::"host_create",
-        MREG::Action::"host_delete"],
+        MREG::Action::"host_community_mapping_create",
+        MREG::Action::"host_community_mapping_delete"],
     resource
 )
 when {
     resource has network &&
-    (resource.network == "11.22.33.0/24")
+    ["11.22.33.0/24"].contains(resource.network)
 };
 
 @id("MREG.generated.netgroup_network_781caa6738a6")
@@ -223,18 +211,18 @@ permit (
         [MREG::Action::"community_create",
         MREG::Action::"community_update",
         MREG::Action::"community_delete",
-        MREG::Action::"host_create",
-        MREG::Action::"host_delete"],
+        MREG::Action::"host_community_mapping_create",
+        MREG::Action::"host_community_mapping_delete"],
     resource
 )
 when {
     resource has network &&
-    (resource.network == "10.0.0.0/24" ||
-     resource.network == "10.1.0.0/25" ||
-     resource.network == "192.168.1.0/24" ||
-     resource.network == "192.168.2.1/32" ||
-     resource.network == "2001:db8::/64" ||
-     resource.network == "2002:db9::/64")
+    ["10.0.0.0/24",
+     "10.1.0.0/25",
+     "192.168.1.0/24",
+     "192.168.2.1/32",
+     "2001:db8::/64",
+     "2002:db9::/64"].contains(resource.network)
 };
 
 @id("MREG.generated.netgroup_network_b04d124aeecc")
@@ -244,13 +232,13 @@ permit (
         [MREG::Action::"community_create",
         MREG::Action::"community_update",
         MREG::Action::"community_delete",
-        MREG::Action::"host_create",
-        MREG::Action::"host_delete"],
+        MREG::Action::"host_community_mapping_create",
+        MREG::Action::"host_community_mapping_delete"],
     resource
 )
 when {
     resource has network &&
-    (resource.network == "192.168.1.0/24")
+    ["192.168.1.0/24"].contains(resource.network)
 };
 
 @id("MREG.generated.hostpolicy_role_9856da2c249d")

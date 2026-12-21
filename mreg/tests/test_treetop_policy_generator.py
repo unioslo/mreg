@@ -89,6 +89,44 @@ class TreeTopPolicyGeneratorTests(TestCase):
         self.assertEqual(report["unused_permission_labels"], ["Unused"])
         self.assertEqual(report["unmatched_role_labels"], ["Missing"])
 
+    def test_only_ip_membership_can_collapse_networks(self) -> None:
+        networks = ("10.0.0.0/25", "10.0.0.128/25", "10.0.0.1/32", "2001:db8::/64")
+        permissions = [generator.NetworkPermission(network, "team", ".*", ("Shared",)) for network in networks]
+        result = generator.generate_policy(permissions, [generator.HostPolicyRole("role", ("Shared",))])
+        self.assertIn('resource.ip.isInRange(ip("10.0.0.0/24"))', result.cedar)
+        exact_networks = result.cedar.split("resource has network &&", 1)[1].split(".contains(resource.network)", 1)[0]
+        self.assertEqual(json.loads(exact_networks), sorted(networks))
+
+    def test_netgroup_actions_are_scoped_to_the_correct_target(self) -> None:
+        permissions, roles = generator.parse_snapshot(self.snapshot())
+        rules = generator.generate_policy(permissions, roles).cedar.split('@id("MREG.generated.')
+        ip_rule = next(rule for rule in rules if rule.startswith("netgroup_ip_"))
+        name_rule = next(rule for rule in rules if rule.startswith("netgroup_hostname_"))
+        network_rule = next(rule for rule in rules if rule.startswith("netgroup_network_"))
+        self.assertIn('"cname_create"', name_rule)
+        for operation in ("update", "delete"):
+            self.assertIn(f'"cname_{operation}"', ip_rule)
+            self.assertNotIn(f'"cname_{operation}"', name_rule)
+        for operation in ("create", "delete"):
+            self.assertIn(f'"host_community_mapping_{operation}"', network_rule)
+            self.assertNotIn(f'"host_{operation}"', network_rule)
+
+    def test_each_matching_role_is_granted_once_even_with_multiple_shared_labels(self) -> None:
+        permissions, _ = generator.parse_snapshot(self.snapshot())
+        roles = [
+            generator.HostPolicyRole("both", ("Shared", "Unused")),
+            generator.HostPolicyRole("one", ("Unused",)),
+            generator.HostPolicyRole("neither", ("Other",)),
+        ]
+        result = generator.generate_policy(permissions, roles)
+        report = json.loads(result.report)
+        self.assertEqual(report["generated_role_rules"], 2)
+        self.assertEqual(report["unused_permission_labels"], [])
+        self.assertEqual(report["unmatched_role_labels"], ["Other"])
+        for name in ("both", "one"):
+            self.assertEqual(result.cedar.count(f'resource == MREG::HostPolicyRole::"{name}"'), 1)
+        self.assertNotIn('"neither"', result.cedar)
+
     def test_duplicate_permission_rows_are_deduplicated_and_output_is_stable(self) -> None:
         payload = json.loads(self.snapshot())
         payload["permissions"].append(dict(payload["permissions"][0]))
@@ -218,6 +256,7 @@ class TreeTopPolicyGeneratorTests(TestCase):
                 return JsonResponse(
                     request.full_url,
                     {
+                        "count": 2,
                         "next": "/api/v1/labels/?ordering=name&page=2&page_size=1000",
                         "results": [{"id": 1, "name": "Shared"}],
                     },
@@ -225,15 +264,17 @@ class TreeTopPolicyGeneratorTests(TestCase):
             if "/labels/" in request.full_url:
                 return JsonResponse(
                     request.full_url,
-                    {"next": None, "results": [{"id": 2, "name": "Unused"}]},
+                    {"count": 2, "next": None, "results": [{"id": 2, "name": "Unused"}]},
                 )
             if "/permissions/netgroupregex/" in request.full_url:
                 return JsonResponse(
                     request.full_url,
                     {
+                        "count": 1,
                         "next": None,
                         "results": [
                             {
+                                "id": 3,
                                 "range": "10.0.0.0/24",
                                 "group": "group two",
                                 "regex": r".*\.example$",
@@ -244,7 +285,7 @@ class TreeTopPolicyGeneratorTests(TestCase):
                 )
             return JsonResponse(
                 request.full_url,
-                {"next": None, "results": [{"name": "role1", "labels": [1]}]},
+                {"count": 1, "next": None, "results": [{"id": 4, "name": "role1", "labels": [1]}]},
             )
 
         with patch.object(generator, "urlopen", side_effect=fake_urlopen):
@@ -258,6 +299,7 @@ class TreeTopPolicyGeneratorTests(TestCase):
         self.assertTrue(all(timeout == 3.5 for _url, _auth, timeout in calls))
         self.assertTrue(all(url.startswith("https://mreg.example/") for url, _auth, _timeout in calls))
         self.assertIn("page_size=1000", calls[0][0])
+        self.assertIn("ordering=range%2Cgroup%2Cid", calls[2][0])
 
     def test_rejects_invalid_endpoint_configuration_and_responses(self) -> None:
         invalid_configurations = [
@@ -284,6 +326,7 @@ class TreeTopPolicyGeneratorTests(TestCase):
 
         invalid_responses = [
             (JsonResponse("https://other.example/api/v1/labels/", {"next": None, "results": []}), "response changed origin"),
+            (JsonResponse("https://mreg.example/api/v1/hosts/", {}), "response changed endpoint"),
             (RawResponse("https://mreg.example/api/v1/labels/", b"not json"), "returned invalid JSON"),
             (JsonResponse("https://mreg.example/api/v1/labels/", []), "must be a JSON object"),
             (JsonResponse("https://mreg.example/api/v1/labels/", {"next": None, "results": {}}), "results must be a JSON array"),
@@ -296,8 +339,14 @@ class TreeTopPolicyGeneratorTests(TestCase):
 
         initial_url = "https://mreg.example/api/v1/labels/?ordering=name&page_size=1000"
         pagination_errors = [
-            ({"next": initial_url, "results": []}, "pagination loop"),
-            ({"next": "https://other.example/api/v1/labels/", "results": []}, "pagination URL changed origin"),
+            ({"count": 2, "next": initial_url, "results": [{"id": 1}]}, "pagination loop"),
+            ({"count": 2, "next": "https://other.example/api/v1/labels/", "results": [{"id": 1}]}, "pagination URL changed origin"),
+            ({"count": 2, "next": "/api/v1/hosts/", "results": [{"id": 1}]}, "pagination URL changed endpoint"),
+            ({"count": 0, "results": []}, "missing next"),
+            ({"count": 1, "next": None, "results": []}, "Incomplete results"),
+            ({"count": True, "next": None, "results": []}, "Invalid or changing result count"),
+            ({"count": 2, "next": "?page=2", "results": []}, "Unexpected next page"),
+            ({"count": 2, "next": None, "results": [{"id": 1}, {"id": 1}]}, "repeated row id"),
         ]
         for payload, error in pagination_errors:
             with self.subTest(error=error), self.assertRaisesRegex(generator.ConversionError, error):

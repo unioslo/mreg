@@ -33,3 +33,10 @@ class PolicyConfigurationTests(SimpleTestCase):
             validate_policy_configuration(PolicyMode.ENFORCE, "")
         validate_policy_configuration(PolicyMode.ENFORCE, "http://policy")
         validate_policy_configuration(PolicyMode.SHADOW, "")
+
+    def test_invalid_policy_server_or_timeout_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "MREG_POLICY_BASE_URL"):
+            validate_policy_configuration(PolicyMode.ENFORCE, "policy:9999")
+        for params in ({"timeout": float("nan")}, {"timeout": 0}, {"reset": float("inf")}, {"failures": 0}):
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                validate_policy_configuration(PolicyMode.SHADOW, "http://policy", **params)

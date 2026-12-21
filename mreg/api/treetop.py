@@ -217,41 +217,45 @@ class _SynchronousCircuitBreaker:
         self._failures = 0
         self._open_until = 0.0
         self._probe_in_flight = False
+        self._generation = 1
 
-    def allow_call(self) -> bool:
-        now = monotonic()
+    def allow_call(self) -> int | None:
+        """Return a generation so late responses cannot close a newer circuit."""
         with self._lock:
-            if self._open_until == 0.0:
-                POLICY_CIRCUIT_OPEN.set(0)
-                return True
-            if now < self._open_until or self._probe_in_flight:
-                POLICY_CIRCUIT_OPEN.set(1)
-                return False
-            self._probe_in_flight = True
-            POLICY_CIRCUIT_OPEN.set(1)
-            return True
+            if self._open_until:
+                if monotonic() < self._open_until or self._probe_in_flight:
+                    return None
+                self._probe_in_flight = True
+            return self._generation
 
-    def success(self) -> None:
+    def success(self, generation: int) -> None:
         with self._lock:
+            if generation != self._generation:
+                return
             self._failures = 0
-            self._open_until = 0.0
-            self._probe_in_flight = False
-            POLICY_CIRCUIT_OPEN.set(0)
+            if self._open_until:
+                self._open_until = 0.0
+                self._probe_in_flight = False
+                POLICY_CIRCUIT_OPEN.set(0)
 
-    def failure(self) -> None:
-        now = monotonic()
+    def failure(self, generation: int) -> None:
         with self._lock:
-            self._probe_in_flight = False
+            if generation != self._generation:
+                return
             self._failures += 1
-            if self._open_until or self._failures >= self.failure_threshold:
-                self._open_until = now + self.reset_seconds
-                POLICY_CIRCUIT_OPEN.set(1)
-                _safe_log(
-                    logging.ERROR,
-                    "policy_circuit_open",
-                    reset_seconds=self.reset_seconds,
-                    consecutive_failures=self._failures,
-                )
+            if self._failures < self.failure_threshold:
+                return
+            self._generation += 1
+            self._probe_in_flight = False
+            self._open_until = monotonic() + self.reset_seconds
+            POLICY_CIRCUIT_OPEN.set(1)
+            failures = self._failures
+        _safe_log(
+            logging.ERROR,
+            "policy_circuit_open",
+            reset_seconds=self.reset_seconds,
+            consecutive_failures=failures,
+        )
 
 
 _circuit = _SynchronousCircuitBreaker(POLICY_CIRCUIT_FAILURES, POLICY_CIRCUIT_RESET_SECONDS)
@@ -329,7 +333,7 @@ def policy_shadow_enabled() -> bool:
     )
 
 
-def _policy_is_configured() -> bool:
+def policy_is_configured() -> bool:
     mode = _current_policy_mode()
     if mode == PolicyMode.OFF:
         return False
@@ -363,18 +367,14 @@ def _build_resource_attrs(resource_attrs: Mapping[str, str]) -> dict[str, Resour
 
 
 def _build_policy_request(
-    user: MregUser,
+    principal: TreeTopUser,
     check: PolicyCheck,
     *,
     request_id: str,
 ) -> TreeTopRequest:
     return TreeTopRequest(
         id=request_id,
-        principal=TreeTopUser.new(
-            str(user.username),
-            POLICY_NAMESPACE,
-            groups=list(user.group_list),
-        ),
+        principal=principal,
         action=Action.new(check.action, POLICY_NAMESPACE),
         resource=TreeTopResource.new(
             kind=_qualified_resource_kind(check.resource.kind),
@@ -428,11 +428,11 @@ def _request_policy_state(request: Request) -> _RequestPolicyState:
 
 
 def _result_decision(result: AuthorizeResultBrief, index: int) -> bool:
-    if result.index != index:
+    if type(result.index) is not int or result.index != index:
         raise RuntimeError(f"Authorization result index {result.index} does not match {index}")
     if result.id != f"mreg-{index}":
         raise RuntimeError(f"Authorization result {index} has unexpected id={result.id!r}")
-    if not result.is_success():
+    if not result.is_success() or result.get_decision() is None or result.error is not None:
         raise RuntimeError(result.error or f"Authorization result {index} failed with status={result.status}")
     return result.is_allowed()
 
@@ -442,11 +442,10 @@ def _authorize_stack(
     request: Request,
     root: PolicyNode,
     context: dict[str, object],
-) -> bool:
-    leaves = tuple(_iter_leaves(root))
-    if not leaves:
-        raise RuntimeError("Endpoint policy stack is empty")
-    fingerprint = _node_fingerprint(root)
+) -> tuple[bool, bool]:
+    """Return the authorization decision and whether it was cached."""
+    user = MregUser.from_request(request)
+    fingerprint = (user.username, tuple(user.group_list), _node_fingerprint(root))
     state = _request_policy_state(request)
     if state.fingerprint is not None:
         if state.fingerprint != fingerprint:
@@ -457,38 +456,43 @@ def _authorize_stack(
             raise RuntimeError(state.error)
         if state.policy_decision is None:
             raise RuntimeError("Cached endpoint policy stack has no decision")
-        return state.policy_decision
+        return state.policy_decision, True
 
     state.fingerprint = fingerprint
     if not POLICY_BASE_URL:
         state.error = "MREG_POLICY_BASE_URL is not configured"
         raise RuntimeError(state.error)
-    if not _circuit.allow_call():
+    # Build locally before reserving the only half-open probe. A malformed
+    # attribute should neither strand that probe nor count as a service outage.
+    principal = TreeTopUser.new(str(user.username), POLICY_NAMESPACE, groups=user.group_list)
+    policy_requests = [
+        _build_policy_request(principal, leaf.check, request_id=f"mreg-{index}") for index, leaf in enumerate(_iter_leaves(root))
+    ]
+    POLICY_STACK_SIZE.observe(len(policy_requests))
+    generation = _circuit.allow_call()
+    if generation is None:
         state.error = "TreeTop circuit breaker is open"
         raise RuntimeError(state.error)
 
-    user = MregUser.from_request(request)
-    policy_requests = [_build_policy_request(user, leaf.check, request_id=f"mreg-{index}") for index, leaf in enumerate(leaves)]
-    POLICY_STACK_SIZE.observe(float(len(policy_requests)))
     started = monotonic()
     try:
         response = _get_treetop_client().authorize(
             policy_requests,
             correlation_id=_corr_id(request),
         )
-        if len(response.results) != len(leaves):
-            raise RuntimeError(f"TreeTop returned {len(response.results)} results for {len(leaves)} checks")
+        if len(response.results) != len(policy_requests):
+            raise RuntimeError(f"TreeTop returned {len(response.results)} results for {len(policy_requests)} checks")
         ordered_results = sorted(response.results, key=lambda result: result.index)
         decisions = tuple(_result_decision(result, index) for index, result in enumerate(ordered_results))
     except Exception as exc:
-        _circuit.failure()
+        _circuit.failure(generation)
         POLICY_AUTHORIZE_CALLS_TOTAL.labels(status="exception").inc()
         POLICY_AUTHORIZE_DURATION_SECONDS.labels(status="exception").observe(monotonic() - started)
         error = f"{type(exc).__name__}: {exc}"
         state.error = error
         raise RuntimeError(error) from exc
 
-    _circuit.success()
+    _circuit.success(generation)
     POLICY_AUTHORIZE_CALLS_TOTAL.labels(status="success").inc()
     POLICY_AUTHORIZE_DURATION_SECONDS.labels(status="success").observe(monotonic() - started)
     policy_decision = _evaluate_tree(root, iter(decisions))
@@ -502,9 +506,9 @@ def _authorize_stack(
                 "resource_attrs": dict(leaf.check.resource.attrs),
                 "decision": decisions[index],
             }
-            for index, leaf in enumerate(leaves)
+            for index, leaf in enumerate(_iter_leaves(root))
         ]
-    return policy_decision
+    return policy_decision, False
 
 
 def authorize_policy_stack(
@@ -518,11 +522,11 @@ def authorize_policy_stack(
     """Synchronously evaluate one endpoint stack and apply the configured mode."""
     mode = _current_policy_mode()
     legacy_decision = bool(legacy_decision)
-    if not _policy_is_configured():
+    if not policy_is_configured():
         return legacy_decision
 
     context: dict[str, object] = {
-        "path": request.path,
+        "path": request.path if POLICY_PARITY_LOG_DETAILS else getattr(getattr(request, "resolver_match", None), "route", None),
         "method": request.method,
         "permission": permission_class or (view and view.__class__.__name__),
         "view": view and view.__class__.__name__,
@@ -530,9 +534,9 @@ def authorize_policy_stack(
         "mode": mode.value,
     }
     try:
-        policy_decision = _authorize_stack(request=request, root=root, context=context)
+        policy_decision, cached = _authorize_stack(request=request, root=root, context=context)
     except Exception as exc:
-        error = str(exc)
+        error = str(exc) if POLICY_PARITY_LOG_DETAILS else type(exc.__cause__ or exc).__name__
         _record_failure("authorize", error, **context)
         _record_parity(legacy_decision, None, error, context)
         if mode == PolicyMode.ENFORCE:
@@ -542,6 +546,8 @@ def authorize_policy_stack(
             return False
         return legacy_decision
 
+    if cached:
+        return policy_decision if mode == PolicyMode.ENFORCE else legacy_decision
     _record_parity(legacy_decision, policy_decision, None, context)
     if mode == PolicyMode.ENFORCE:
         with suppress(Exception):

@@ -39,21 +39,18 @@ class ModelResourceAdapter:
                 continue
             for field_name in self.contract.identifier_fields:
                 value = source.get(field_name) if isinstance(source, Mapping) else getattr(source, field_name, None)
-                if value is not None:
+                if value is not None and value != "":
                     return str(value)
         return default
 
     def attributes(self, data: Mapping[str, Any] | None) -> dict[str, str]:
-        attrs: dict[str, str] = {}
-        for key, value in (data or {}).items():
-            model_fields = getattr(getattr(value, "_meta", None), "fields", None)
-            if model_fields is not None:
-                for field in model_fields:
-                    attrs[f"{key}_{field.name}"] = stringify_attribute(getattr(value, field.name, ""))
-            else:
-                attrs[str(key)] = stringify_attribute(value)
-        # Request data cannot spoof the policy resource kind.
-        attrs["kind"] = snake_case(self.contract.kind)
+        # These values may come from an unvalidated request body. Only send
+        # descriptive fields. The permission classes supply policy facts such
+        # as ownership, selfAccess and IP targets from trusted sources.
+        attrs = {"kind": snake_case(self.contract.kind)}
+        for key in ("name", "network"):
+            if data and isinstance(value := data.get(key), str):
+                attrs[key] = value
         return attrs
 
 
@@ -95,12 +92,12 @@ def adapter_for_kind(kind: str) -> ModelResourceAdapter:
 def resource_kind_from_view(*, view: Any, validated_serializer: Any = None, obj: Any = None) -> str:
     """Resolve a registered kind without relying on a view class name."""
     candidates = (
+        getattr(view, "policy_resource_kind", None),
         obj.__class__.__name__ if obj is not None else None,
         getattr(getattr(getattr(validated_serializer, "Meta", None), "model", None), "__name__", None),
         getattr(getattr(validated_serializer, "instance", None), "__class__", type(None)).__name__
         if getattr(validated_serializer, "instance", None) is not None
         else None,
-        getattr(view, "policy_resource_kind", None),
     )
     kind = next((candidate for candidate in candidates if isinstance(candidate, str) and candidate.strip()), None)
     if kind is None:
@@ -127,7 +124,13 @@ def resource_id_from_view(
     """Resolve a stable identifier with adapter-defined precedence."""
     adapter = adapter_for_kind(kind)
     serializer_instance = getattr(validated_serializer, "instance", None)
-    return adapter.identifier(obj, data, serializer_instance, getattr(view, "kwargs", None), default=default)
+    # Updates and deletes address an existing object. A proposed name or a
+    # read-only id in the body must never redirect that authorization check.
+    instance = serializer_instance if getattr(serializer_instance, "pk", None) is not None else None
+    kwargs = getattr(view, "kwargs", None)
+    if kind == "Host" and data and (host := data.get("host")) is not None:
+        return adapter.identifier(obj, instance, kwargs, host, data, default=default)
+    return adapter.identifier(obj, instance, kwargs, data, default=default)
 
 
 CRUD_METHOD_TO_OPERATION = {

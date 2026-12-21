@@ -44,21 +44,8 @@ SECRET_KEY = ")e#67040xjxar=zl^y#@#b*zilv2dxtraj582$^(e6!wf++_n#"
 LOG_LEVEL = envvar("MREG_LOG_LEVEL", "CRITICAL").upper()
 POLICY_PARITY_LOG_LEVEL = envvar("MREG_POLICY_PARITY_LOG_LEVEL", "WARNING").upper()
 POLICY_BASE_URL = envvar("MREG_POLICY_BASE_URL", "").strip()
-_legacy_policy_parity_enabled = envvar("MREG_POLICY_PARITY_ENABLED", True)
-_raw_policy_mode = envvar("MREG_POLICY_MODE", "")
-_policy_mode_was_explicit = bool((_raw_policy_mode or "").strip())
-try:
-    _policy_mode = resolve_policy_mode(
-        _raw_policy_mode,
-        legacy_parity_enabled=_legacy_policy_parity_enabled,
-    )
-    validate_policy_configuration(_policy_mode, POLICY_BASE_URL)
-except ValueError as exc:
-    raise ImproperlyConfigured(str(exc)) from exc
-POLICY_MODE = _policy_mode.value
-# Compatibility for local settings and integrations that still inspect the old
-# boolean. Explicit MREG_POLICY_MODE takes precedence over the deprecated flag.
-POLICY_PARITY_ENABLED = _policy_mode == PolicyMode.SHADOW
+POLICY_MODE = envvar("MREG_POLICY_MODE", "")
+POLICY_PARITY_ENABLED = envvar("MREG_POLICY_PARITY_ENABLED", True)
 raw = (envvar("MREG_POLICY_NAMESPACE", "MREG") or "").strip()
 # Accept both Cedar-style `org::MREG` and comma-separated `org,MREG`.
 raw = raw.replace("::", ",")
@@ -373,6 +360,16 @@ else: # pragma: no cover
     ]
 
 
+# Share a single rotating file handler. Two handlers writing to the same
+# path can continue writing to different files after a rotation.
+_log_levels = logging.getLevelNamesMapping()
+
+
+def _log_threshold(record: logging.LogRecord) -> bool:
+    level = POLICY_PARITY_LOG_LEVEL if record.name == "mreg.policy.parity" else LOG_LEVEL
+    return record.levelno >= _log_levels[level]
+
+
 logging.config.dictConfig(
     {
         "version": 1,
@@ -394,25 +391,12 @@ logging.config.dictConfig(
         },
         "handlers": {
             "default": {
-                "level": LOG_LEVEL,
+                "filters": [_log_threshold],
                 "class": "logging.StreamHandler",
                 "formatter": "colored",
             },
             "file": {
-                "level": LOG_LEVEL,
-                "class": "logging.handlers.RotatingFileHandler",
-                "maxBytes": LOG_FILE_SIZE,
-                "backupCount": LOG_FILE_COUNT,
-                "filename": LOG_FILE_NAME,
-                "formatter": "plain",
-            },
-            "policy_parity_default": {
-                "level": POLICY_PARITY_LOG_LEVEL,
-                "class": "logging.StreamHandler",
-                "formatter": "colored",
-            },
-            "policy_parity_file": {
-                "level": POLICY_PARITY_LOG_LEVEL,
+                "filters": [_log_threshold],
                 "class": "logging.handlers.RotatingFileHandler",
                 "maxBytes": LOG_FILE_SIZE,
                 "backupCount": LOG_FILE_COUNT,
@@ -427,7 +411,7 @@ logging.config.dictConfig(
                 "propagate": True,
             },
             "mreg.policy.parity": {
-                "handlers": ["policy_parity_default", "policy_parity_file"],
+                "handlers": ["default", "file"],
                 "level": POLICY_PARITY_LOG_LEVEL,
                 "propagate": False,
             },
@@ -494,21 +478,15 @@ if MREG_OIDC_ENABLED:
         *REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"],
         "mreg.authentication.KeycloakBearerAuthentication",
     )
-# Validate policy values again because local_settings.py may override the
-# environment-derived configuration above.
+
+# Resolve once after local overrides. An explicit mode takes precedence over
+# the deprecated parity flag, regardless of which settings source provided it.
 try:
-    _post_local_policy_mode = POLICY_MODE
-    if (
-        not _policy_mode_was_explicit
-        and _post_local_policy_mode == PolicyMode.SHADOW.value
-        and not POLICY_PARITY_ENABLED
-    ):
-        _post_local_policy_mode = ""
-    _policy_mode = resolve_policy_mode(
-        _post_local_policy_mode,
-        legacy_parity_enabled=POLICY_PARITY_ENABLED,
+    _policy_mode = resolve_policy_mode(POLICY_MODE, legacy_parity_enabled=POLICY_PARITY_ENABLED)
+    validate_policy_configuration(
+        _policy_mode, POLICY_BASE_URL, timeout=POLICY_TIMEOUT_SECONDS,
+        failures=POLICY_CIRCUIT_FAILURES, reset=POLICY_CIRCUIT_RESET_SECONDS,
     )
-    validate_policy_configuration(_policy_mode, POLICY_BASE_URL)
 except ValueError as exc:
     raise ImproperlyConfigured(str(exc)) from exc
 POLICY_MODE = _policy_mode.value

@@ -204,8 +204,8 @@ class UserInfo(APIView):
                 raise NotFound(f"User with username '{username}' not found.")
 
         # Gather target user's information
-        target_groups = target_user.groups.all()
-        target_permissions = NetGroupRegexPermission.objects.filter(group__in=[group.name for group in target_groups])
+        target_groups = target_user.group_list
+        target_permissions = NetGroupRegexPermission.objects.filter(group__in=target_groups).prefetch_related("labels")
 
         token = ExpiringToken.objects.filter(user=target_user).first()
         token_data = None
@@ -236,7 +236,7 @@ class UserInfo(APIView):
                 "dns_wildcard_admin": target_user.is_mreg_dns_wildcard_admin,
                 "underscore_admin": target_user.is_mreg_dns_underscore_admin,
             },
-            "groups": [group.name for group in target_groups],
+            "groups": target_groups,
             "permissions": [
                 {
                     "group": permission.group,

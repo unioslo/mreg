@@ -3,7 +3,7 @@ from rest_framework.exceptions import MethodNotAllowed, ValidationError
 from mreg.api.errors import Conflict
 from mreg.api.responses import created_response
 from mreg.api.v1.views import (
-    MregListCreateAPIView,
+    MregPermissionsListCreateAPIView,
     MregRetrieveUpdateDestroyAPIView,
 )
 from mreg.api.permissions import BACnetPermission
@@ -13,8 +13,8 @@ from . import serializers
 from .filters import BACnetIDFilterSet
 
 
-class BACnetIDList(MregListCreateAPIView):
-    queryset = BACnetID.objects.order_by("id")
+class BACnetIDList(MregPermissionsListCreateAPIView):
+    queryset = BACnetID.objects.select_related("host").order_by("id")
     serializer_class = serializers.BACnetIDSerializer
     permission_classes = (BACnetPermission,)
     lookup_field = "id"
@@ -31,22 +31,27 @@ class BACnetIDList(MregListCreateAPIView):
         else:
             # if an ID value was supplied, and it is already in use, return 409 conflict
             # instead of the default 400 bad request
-            if BACnetID.objects.filter(id=data["id"]).exists():
+            try:
+                in_use = BACnetID.objects.filter(id=data["id"]).exists()
+            except (TypeError, ValueError, OverflowError):
+                raise ValidationError({"id": "A valid integer is required."})
+            if in_use:
                 raise Conflict(f"BACnet ID {data['id']} already in use.")
 
         try:
             # allow clients to supply a hostname instead of a host id
             host = None
+            hosts = Host.objects.select_related("bacnetid")
             if "hostname" in data:
-                host = Host.objects.get(name=data["hostname"])
+                host = hosts.get(name=data["hostname"])
                 data["host"] = host.id
             elif "host" in data:
-                host = Host.objects.get(id=data["host"])
+                host = hosts.get(id=data["host"])
             # if a host was supplied and that host already has a BACnet ID, return 409 conflict
             # instead of the default 400 bad request
             if host and hasattr(host, "bacnetid"):
                 raise Conflict(f"Host '{host.name}' already has a BACnet ID.")
-        except Host.DoesNotExist:
+        except (Host.DoesNotExist, TypeError, ValueError):
             raise ValidationError({"host": "The host does not exist."})
 
         # validate the data
@@ -63,7 +68,7 @@ class BACnetIDList(MregListCreateAPIView):
 
 
 class BACnetIDDetail(MregRetrieveUpdateDestroyAPIView):
-    queryset = BACnetID.objects.all()
+    queryset = BACnetID.objects.select_related("host")
     serializer_class = serializers.BACnetIDSerializer
     permission_classes = (BACnetPermission,)
     lookup_field = "id"

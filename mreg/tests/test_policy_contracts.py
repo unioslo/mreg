@@ -78,7 +78,7 @@ class PolicyContractTests(SimpleTestCase):
                 view=_ModelView(),
                 data={"id": 8},
             ),
-            "8",
+            "42",
         )
         self.assertEqual(
             self.mixin._resource_id_from_view(view=_ModelView()),
@@ -104,10 +104,10 @@ class PolicyContractTests(SimpleTestCase):
     def test_resource_attrs_cannot_override_canonical_kind(self):
         attrs = self.mixin._normalize_resource_attrs(
             resource_kind="BACnetID",
-            attrs={"kind": "spoofed", "value": 1},
+            attrs={"kind": "spoofed", "value": 1, "name": "router", "requesterIsOwner": "true", "nameLabels": ["x"]},
         )
 
-        self.assertEqual(attrs, {"kind": "bacnet_id", "value": "1"})
+        self.assertEqual(attrs, {"kind": "bacnet_id", "name": "router"})
 
     @mock.patch("mreg.api.permissions.policy_parity")
     def test_pp_builds_typed_policy_contract(self, policy_parity):

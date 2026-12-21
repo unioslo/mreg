@@ -11,7 +11,6 @@ from mreg.api.permissions import (
     CRUDPermissionsMixin,
     IsGrantedNetGroupRegexPermission,
     IsGrantedReservedAddressPermission,
-    _deny_superuser_only_names,
 )
 from mreg.models.auth import User
 from mreg.models.host import Host, Ipaddress
@@ -33,7 +32,7 @@ class TestCRUDPermissionsMixin(SimpleTestCase):
         self.assertFalse(permission.has_destroy_permission(request, view, serializer_or_model))
 
     def test_missing_request_does_not_trigger_name_restrictions(self):
-        self.assertFalse(_deny_superuser_only_names(name="*.example.org", request=None))
+        self.assertFalse(IsGrantedNetGroupRegexPermission().deny_superuser_only_names(name="*.example.org", request=None))
 
 
 def get_mock_user(
@@ -102,13 +101,11 @@ def create_network_and_permissions(
 class TestIsGrantedNetGroupRegexPermission(MregAPITestCase):
 
     @mock.patch('mreg.api.permissions.User.from_request')
-    @mock.patch('mreg.api.permissions.IsGrantedNetGroupRegexPermission.has_obj_perm', return_value=False)
     @mock.patch('mreg.api.permissions.IsGrantedNetGroupRegexPermission._get_hostname_and_ips',
                 return_value=('hostname', ['ip']))
     def test_unhandled_view(
         self,
         mock_get_hostname_and_ips,
-        mock_has_obj_perm,
         mock_user_from_request,
     ):
         user = get_mock_user()  # Regular user
@@ -120,7 +117,6 @@ class TestIsGrantedNetGroupRegexPermission(MregAPITestCase):
 
         # Mock object that doesn't have 'host' attribute
         view.get_object = mock.Mock(return_value=None)
-        view.__class__.__name__ = "MockView"
 
         # Mock serializer with data that doesn't have 'host' or 'ipaddress'
         serializer = mock.Mock()
@@ -137,28 +133,19 @@ class TestIsGrantedNetGroupRegexPermission(MregAPITestCase):
         with self.assertRaises(PermissionDenied):
             permission.has_destroy_permission(request, view, serializer)
 
-    @mock.patch('mreg.api.permissions.User.from_request')
-    def test_destroy_permission_reserved_ipaddress_denied(self, mock_user_from_request):
-        class DummyObj:
-            def __init__(self, name, ipaddress):
-                self.name = name
-                self.ipaddress = ipaddress
-
-        user = get_mock_user()  # Regular user
-        request = get_mock_request(user, mock_user_from_request)
-
-        # Reserve a network containing the dummy IP
-        Network.objects.create(network="10.0.0.0/24", description="net")
-
-        view = v1_views.HostDetail()
-        view.get_object = mock.Mock(return_value=DummyObj("host.example.org", "10.0.0.0"))
-
-        serializer = mock.Mock()
-        serializer.validated_data = {}
-
+    def test_destroy_permission_reserved_ipaddress_denied(self):
+        user = User.objects.create_user(username="not-network-admin")
+        network = Network.objects.create(network="10.0.0.0/24", description="net")
+        request = RequestFactory().delete("/")
+        request.user = user
+        host = Host.objects.create(name="host.example.org")
+        host.ipaddress = "10.0.0.0"
+        group = Group.objects.create(name="host-users")
+        user.groups.add(group)
+        NetGroupRegexPermission.objects.create(group=group.name, range=network.network, regex=".*")
+        Ipaddress.objects.create(host=host, ipaddress="10.0.0.8")
         permission = IsGrantedNetGroupRegexPermission()
-
-        self.assertFalse(permission.has_destroy_permission(request, view, serializer))
+        self.assertFalse(permission.has_destroy_permission(request, v1_views.HostDetail(), host))
 
 
 class NetGroupRegexPermissionTestCase(MregAPITestCase):
@@ -288,13 +275,11 @@ class ReservedAddressPermissionsTestCase(MregAPITestCase):
 
 
     @mock.patch('mreg.api.permissions.User.from_request')
-    @mock.patch('mreg.api.permissions.IsGrantedNetGroupRegexPermission.has_obj_perm', return_value=False)
     @mock.patch('mreg.api.permissions.IsGrantedNetGroupRegexPermission._get_hostname_and_ips',
                 return_value=('hostname', ['ip']))
     def test_view_with_ip_data(
         self,
         mock_get_hostname_and_ips,
-        mock_has_obj_perm,
         mock_user_from_request
     ):
         """Test that IsGrantedReservedAddressPermission raises PermissionDenied for regular users when

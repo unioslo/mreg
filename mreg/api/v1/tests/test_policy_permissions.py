@@ -1,0 +1,253 @@
+"""Request-level tests of the permission facts sent to TreeTop."""
+
+import ipaddress
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.auth.models import Group
+from django.test import SimpleTestCase, override_settings
+from rest_framework.test import APIRequestFactory, APITestCase
+
+from hostpolicy.api.permissions import IsSuperOrHostPolicyAdminOrReadOnly
+from hostpolicy.models import HostPolicyRole
+from mreg.api.permissions import IsAuthenticatedWithPolicy, IsGrantedNetGroupRegexPermission, IsSuperOrAdminOrReadOnly
+from mreg.api.treetop import PolicyAll, PolicyAny
+from mreg.models.auth import User
+from mreg.models.base import Label
+from mreg.models.host import BACnetID, Host, HostGroup, Ipaddress
+from mreg.models.network import NetGroupRegexPermission, Network
+from mreg.models.network_policy import Community, HostCommunityMapping
+from mreg.models.resource_records import Cname
+from mreg.models.zone import ForwardZone
+from mreg.policy.config import PolicyMode
+
+
+class AddressRestrictionTests(SimpleTestCase):
+    def test_direct_check_matches_enumeration(self):
+        for cidr in ("10.0.0.0/29", "10.0.0.0/31", "10.0.0.0/32", "2001:db8::/125", "2001:db8::/127", "2001:db8::/128"):
+            for reserved in (0, 1, 3):
+                with self.subTest(cidr=cidr, reserved=reserved):
+                    network = Network(network=ipaddress.ip_network(cidr), reserved=reserved)
+                    self.assertEqual(
+                        {ip for ip in network.network if network.is_reserved_ipaddress(str(ip))},
+                        network.get_reserved_ipaddresses(),
+                    )
+
+    def test_large_ipv6_reservation_uses_no_enumeration(self):
+        network = Network(network="2001:db8::/64", reserved=100_000_000)
+        with patch.object(network, "get_reserved_ipaddresses", side_effect=AssertionError):
+            self.assertTrue(network.is_reserved_ipaddress("2001:db8::a"))
+            self.assertFalse(network.is_reserved_ipaddress("2001:db8:1::a"))
+
+
+class EndpointPermissionTests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create(username="alice")
+        self.client.force_authenticate(user=self.user)
+        self.host = Host.objects.create(name="target.example.org")
+        self.ip = Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.10")
+
+    def deny_in_policy(self):
+        self.enterContext(patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE))
+        return self.enterContext(patch("mreg.api.treetop._authorize_stack", return_value=(False, False)))
+
+    def test_host_create_with_address_checks_host_action_and_rolls_back(self):
+        authorize = self.deny_in_policy()
+        response = self.client.post("/api/v1/hosts/", {"name": "NEW.example.org", "ipaddress": "192.0.2.11"})
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        check = authorize.call_args.kwargs["root"].check
+        self.assertEqual(check.action, "host_create")
+        self.assertEqual(check.resource.kind, "Host")
+        self.assertEqual(check.resource.attrs, {"hostname": "new.example.org", "ip": "192.0.2.11"})
+        self.assertFalse(Host.objects.filter(name="new.example.org").exists())
+
+    def test_inline_community_mapping_requires_both_actions_in_one_batch(self):
+        network = Network.objects.create(network="192.0.2.0/24")
+        community = Community.objects.create(name="admins", network=network)
+        authorize = self.deny_in_policy()
+        response = self.client.post(
+            "/api/v1/hosts/",
+            {"name": "new.example.org", "ipaddress": "192.0.2.11", "network_community": community.pk},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        root = authorize.call_args.kwargs["root"]
+        self.assertIsInstance(root, PolicyAll)
+        create, mapping = root.children
+        self.assertEqual(create.check.action, "host_create")
+        self.assertEqual(mapping.check.action, "host_community_mapping_create")
+        self.assertEqual(mapping.check.resource.attrs["network"], "192.0.2.0/24")
+        self.assertFalse(Host.objects.filter(name="new.example.org").exists())
+        self.assertFalse(HostCommunityMapping.objects.exists())
+
+    def test_ip_change_requires_new_address_independently_of_existing_addresses(self):
+        Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.20")
+        authorize = self.deny_in_policy()
+        response = self.client.patch(f"/api/v1/ipaddresses/{self.ip.pk}", {"ipaddress": "198.51.100.1"})
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        root = authorize.call_args.kwargs["root"]
+        self.assertIsInstance(root, PolicyAll)
+        self.assertIsInstance(root.children[0], PolicyAny)
+        self.assertEqual(root.children[1].check.resource.attrs, {"hostname": self.host.name, "ip": "198.51.100.1"})
+        self.ip.refresh_from_db()
+        self.assertEqual(self.ip.ipaddress, "192.0.2.10")
+
+    def test_existing_netgroup_match_does_not_authorize_an_unrelated_new_address(self):
+        self.user.groups.add(Group.objects.create(name="users"))
+        NetGroupRegexPermission.objects.create(group="users", range="192.0.2.0/24", regex="target")
+        response = self.client.patch(f"/api/v1/ipaddresses/{self.ip.pk}", {"ipaddress": "198.51.100.1"})
+        self.assertEqual(response.status_code, 403)
+        self.ip.refresh_from_db()
+        self.assertEqual(self.ip.ipaddress, "192.0.2.10")
+
+    def test_policy_allow_overrides_legacy_denial_only_in_enforce(self):
+        self.enterContext(patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"))
+        self.enterContext(patch("mreg.api.treetop.POLICY_PARITY_ENABLED", True))
+        authorize = self.enterContext(patch("mreg.api.treetop._authorize_stack", return_value=(True, False)))
+        payload = {"name": "new-label", "description": "A label"}
+        for mode, expected in ((PolicyMode.SHADOW, 403), (PolicyMode.ENFORCE, 201)):
+            with self.subTest(mode=mode), patch("mreg.api.treetop.POLICY_MODE", mode):
+                response = self.client.post("/api/v1/labels/", payload, format="json")
+                self.assertEqual(response.status_code, expected)
+                self.assertEqual(authorize.call_args.kwargs["root"].check.action, "label_create")
+        self.assertEqual(authorize.call_count, 2)
+
+    def test_cname_rename_checks_target_and_proposed_owner(self):
+        zone = ForwardZone.objects.create(name="example.org", primary_ns="ns.example.org", email="hostmaster@example.org")
+        alias = Cname.objects.create(host=self.host, name="alias.example.org", zone=zone)
+        authorize = self.deny_in_policy()
+        response = self.client.patch(f"/api/v1/cnames/{alias.name}", {"name": "new.example.org"})
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        target, proposed = authorize.call_args.kwargs["root"].children
+        self.assertEqual(target.check.resource.attrs, {"hostname": self.host.name, "ip": self.ip.ipaddress})
+        self.assertEqual(proposed.check.action, "dns_name_update")
+        self.assertEqual(proposed.check.resource.attrs, {"hostname": "new.example.org"})
+
+    def test_malformed_identifiers_return_validation_errors_before_authorization(self):
+        authorize = self.deny_in_policy()
+        for path, data in [
+            ("bacnet/ids/", {"host": self.host.pk, "id": "invalid"}),
+            ("hosts/", {"name": "new.example.org", "network_community": "invalid"}),
+        ]:
+            with self.subTest(path=path):
+                response = self.client.post(f"/api/v1/{path}", data, format="json")
+                self.assertEqual(response.status_code, 400)
+        authorize.assert_not_called()
+
+    def test_bacnet_uses_validated_host_and_allocated_id(self):
+        other = Host.objects.create(name="other.example.org")
+        authorize = self.deny_in_policy()
+        response = self.client.post("/api/v1/bacnet/ids/", {"host": other.pk, "hostname": self.host.name})
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        check = authorize.call_args.kwargs["root"].check
+        self.assertEqual(check.resource.attrs, {"hostname": self.host.name, "ip": self.ip.ipaddress})
+        self.assertEqual(check.resource.id, "0")
+        self.assertFalse(BACnetID.objects.exists())
+
+    def test_bacnet_delete_cannot_change_target_via_body(self):
+        bacnet = BACnetID.objects.create(id=0, host=self.host)
+        authorize = self.deny_in_policy()
+        response = self.client.delete(f"/api/v1/bacnet/ids/{bacnet.pk}", {"id": 123}, format="json")
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        check = authorize.call_args.kwargs["root"].check
+        self.assertEqual(check.resource.id, "0")
+        self.assertEqual(check.action, "bacnet_id_delete")
+        self.assertTrue(BACnetID.objects.filter(pk=0).exists())
+
+    def test_community_membership_uses_mapping_and_url_network_only(self):
+        authorize = self.deny_in_policy()
+        response = self.client.post(
+            "/api/v1/networks/2001:0db8::/64/communities/7/hosts/",
+            {"id": self.host.pk, "network": "192.0.2.0/24", "requesterIsOwner": True, "ip": "192.0.2.10"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        check = authorize.call_args.kwargs["root"].check
+        self.assertEqual(check.action, "host_community_mapping_create")
+        self.assertEqual(check.resource.kind, "HostCommunityMapping")
+        self.assertEqual(check.resource.attrs, {"kind": "host_community_mapping", "network": "2001:db8::/64"})
+
+    def test_owner_cannot_rename_by_also_changing_description(self):
+        owner = Group.objects.create(name="owner")
+        owner.user_set.add(self.user)
+        group = HostGroup.objects.create(name="group")
+        group.owners.add(owner)
+        response = self.client.patch("/api/v1/hostgroups/group", {"description": "new", "name": "renamed"})
+        self.assertEqual(response.status_code, 403)
+        group.refresh_from_db()
+        self.assertEqual(group.name, "group")
+
+    def test_denied_owner_add_does_not_create_auth_group(self):
+        HostGroup.objects.create(name="group")
+        authorize = self.deny_in_policy()
+        response = self.client.post("/api/v1/hostgroups/group/owners/", {"name": "new-owner"})
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        self.assertEqual(authorize.call_args.kwargs["root"].check.resource.attrs["ownerMutation"], "true")
+        self.assertFalse(Group.objects.filter(name="new-owner").exists())
+
+    def test_shadow_preserves_early_permission_denials(self):
+        self.enterContext(patch("mreg.api.treetop.POLICY_MODE", PolicyMode.SHADOW))
+        self.enterContext(patch("mreg.api.treetop.POLICY_PARITY_ENABLED", True))
+        self.enterContext(patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"))
+        authorize = self.enterContext(patch("mreg.api.treetop._authorize_stack", return_value=(True, False)))
+        for path in ("/hosts/", "/hostgroups/missing/owners/", "/bacnet/ids/"):
+            with self.subTest(path=path):
+                response = self.client.post(f"/api/v1{path}", {}, format="json")
+                self.assertEqual(response.status_code, 403)
+        authorize.assert_not_called()
+        response = self.client.post("/api/v1/labels/", "{", content_type="application/json")
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+
+    def test_unregistered_write_cannot_fall_back_to_authenticated_access(self):
+        request = APIRequestFactory().post("/")
+        request.user = self.user
+        authorize = self.deny_in_policy()
+        self.assertFalse(IsAuthenticatedWithPolicy().has_permission(request, SimpleNamespace(kwargs={})))
+        authorize.assert_not_called()
+
+    @override_settings(ADMINUSER_GROUP=["admins"], SUPERUSER_GROUP=["superusers"])
+    def test_role_lookup_leaves_configured_group_lists_unchanged(self):
+        request = APIRequestFactory().post("/")
+        request.user = self.user
+        self.user.groups.add(Group.objects.create(name="superusers"))
+        self.assertTrue(IsSuperOrAdminOrReadOnly().has_permission(request, SimpleNamespace(kwargs={})))
+        self.assertEqual(settings.ADMINUSER_GROUP, ["admins"])
+
+    def test_role_permission_shares_single_ip_lookup_and_joins_labels(self):
+        role = HostPolicyRole.objects.create(name="web")
+        label = Label.objects.create(name="label")
+        role.labels.add(label)
+        permission = NetGroupRegexPermission.objects.create(group="users", range="192.0.2.0/24", regex="target")
+        permission.labels.add(label)
+        self.user.groups.add(Group.objects.create(name="users"))
+        request = APIRequestFactory().post("/")
+        request.user = self.user
+        view = SimpleNamespace(kwargs={"name": "Web", "host": self.host.name.upper()}, m2m_field="hosts")
+        self.assertEqual(self.user.group_list, ["users"])
+        with patch("hostpolicy.api.permissions.authorize_policy_stack", return_value=True) as authorize:
+            self.enterContext(patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE))
+            with self.assertNumQueries(2):
+                self.assertTrue(IsSuperOrHostPolicyAdminOrReadOnly().has_permission(request, view))
+        self.assertTrue(authorize.call_args.args[0])
+        resource = authorize.call_args.kwargs["root"].children[0].check.resource
+        self.assertEqual(resource.id, "web")
+        self.assertEqual(resource.attrs, {"hostname": self.host.name, "ip": self.ip.ipaddress})
+
+    def test_target_lookup_only_needs_host_addresses(self):
+        permission = IsGrantedNetGroupRegexPermission()
+        expected = (self.host.name, [self.ip.ipaddress])
+        with self.assertNumQueries(1):
+            self.assertEqual(permission._get_hostname_and_ips(self.host), expected)
+        prefetched = Host.objects.prefetch_related("ipaddresses").get(pk=self.host.pk)
+        with self.assertNumQueries(0):
+            self.assertEqual(permission._get_hostname_and_ips(prefetched), expected)

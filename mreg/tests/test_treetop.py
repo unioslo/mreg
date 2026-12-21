@@ -52,6 +52,7 @@ class SynchronousPolicyStackTests(SimpleTestCase):
         result = Mock()
         result.index = index
         result.id = f"mreg-{index}"
+        result.error = None
         result.is_success.return_value = True
         result.is_allowed.return_value = allowed
         return result
@@ -102,10 +103,11 @@ class SynchronousPolicyStackTests(SimpleTestCase):
             ],
         )
 
+    @patch("hostpolicy.api.permissions.policy_is_configured", return_value=True)
     @patch("hostpolicy.api.permissions.authorize_policy_stack", return_value=True)
     @patch("hostpolicy.api.permissions.Host.objects")
-    def test_hostpolicy_membership_sends_exact_role_and_raw_host(self, host_objects, authorize) -> None:
-        host_objects.filter.return_value.exclude.return_value.values_list.return_value = ["192.0.2.10"]
+    def test_hostpolicy_membership_sends_exact_role_and_raw_host(self, host_objects, authorize, configured) -> None:
+        host_objects.filter.return_value.values_list.return_value = ["192.0.2.10"]
         request = self.factory.post("/api/v1/hostpolicy/roles/web/hosts/")
         view = SimpleNamespace(kwargs={"name": "web", "host": "web-1.example.org"})
 
@@ -113,7 +115,7 @@ class SynchronousPolicyStackTests(SimpleTestCase):
             IsSuperOrHostPolicyAdminOrReadOnly()._authorize_role_host_membership(
                 request=request,
                 view=view,
-                legacy=False,
+                legacy=True,
             )
         )
 
@@ -148,6 +150,7 @@ class SynchronousPolicyStackTests(SimpleTestCase):
         client.authorize.assert_called_once()
         requests = client.authorize.call_args.args[0]
         self.assertEqual(len(requests), 3)
+        self.assertIs(requests[0].principal, requests[2].principal)
         self.assertEqual([request.id for request in requests], ["mreg-0", "mreg-1", "mreg-2"])
 
     @patch("mreg.api.treetop.MregUser.from_request")
@@ -308,18 +311,59 @@ class SynchronousPolicyStackTests(SimpleTestCase):
 
     def test_circuit_opens_and_allows_one_half_open_probe(self) -> None:
         circuit = _SynchronousCircuitBreaker(2, 30)
-        self.assertTrue(circuit.allow_call())
-        circuit.failure()
-        self.assertTrue(circuit.allow_call())
-        circuit.failure()
-        self.assertFalse(circuit.allow_call())
+        early = circuit.allow_call()
+        circuit.failure(early)
+        circuit.failure(circuit.allow_call())
+        self.assertIsNone(circuit.allow_call())
+        circuit.success(early)
+        self.assertIsNone(circuit.allow_call())
 
-        circuit._open_until = 0.1
-        with patch("mreg.api.treetop.monotonic", return_value=1.0):
-            self.assertTrue(circuit.allow_call())
-            self.assertFalse(circuit.allow_call())
-        circuit.success()
-        self.assertTrue(circuit.allow_call())
+        with patch("mreg.api.treetop.monotonic", return_value=circuit._open_until + 1):
+            probe = circuit.allow_call()
+            self.assertIsNotNone(probe)
+            circuit.failure(early)
+            self.assertIsNone(circuit.allow_call())
+            circuit.success(probe)
+            self.assertIsNotNone(circuit.allow_call())
+
+    @patch("mreg.api.treetop.MregUser.from_request")
+    @patch("mreg.api.treetop._get_treetop_client")
+    def test_invalid_local_data_does_not_block_half_open_probe(self, get_client, from_request):
+        from_request.return_value = self.user
+        get_client.return_value = self._client(True)
+        circuit = _SynchronousCircuitBreaker(1, 1)
+        circuit.failure(circuit.allow_call())
+        invalid = policy_leaf(action="host_read", resource_kind="Host", resource_id="h", resource_attrs={"ip": "bad"})
+        with (
+            patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE),
+            patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"),
+            patch("mreg.api.treetop._circuit", circuit),
+            patch("mreg.api.treetop.monotonic", return_value=circuit._open_until + 1),
+        ):
+            self.assertFalse(authorize_policy_stack(True, request=self._request(), root=invalid))
+            self.assertTrue(authorize_policy_stack(False, request=self._request(), root=self._leaf()))
+        get_client.return_value.authorize.assert_called_once()
+
+    @patch("mreg.api.treetop.MregUser.from_request")
+    @patch("mreg.api.treetop._get_treetop_client")
+    def test_invalid_leaf_denies_entire_or_stack(self, get_client, from_request):
+        from_request.return_value = self.user
+        root = policy_any(self._leaf("one"), self._leaf("two"))
+        for broken in ({"index": True}, {"result": None}, {"error": "invalid"}):
+            client = self._client(True, True)
+            get_client.return_value = client
+            result = client.authorize.return_value.results[1]
+            if "result" in broken:
+                result.get_decision.return_value = None
+            else:
+                result.configure_mock(**broken)
+            with (
+                self.subTest(broken=broken),
+                patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE),
+                patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"),
+                patch("mreg.api.treetop._circuit", _SynchronousCircuitBreaker(1, 30)),
+            ):
+                self.assertFalse(authorize_policy_stack(True, request=self._request(), root=root))
 
     @patch("mreg.api.treetop._client_lock")
     def test_close_policy_client_is_safe_without_client(self, client_lock) -> None:

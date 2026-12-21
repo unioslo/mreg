@@ -131,6 +131,7 @@ CUSTOM_ACTIONS = frozenset(
         "authenticated_access",
         "create_label",
         "delete_label",
+        "dns_name_update",
         "edit_label",
         "host_contacts_read",
         "host_contacts_create",

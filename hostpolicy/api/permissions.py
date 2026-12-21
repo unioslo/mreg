@@ -1,45 +1,32 @@
+from collections.abc import Mapping
+
 from rest_framework.permissions import SAFE_METHODS
 
 from mreg.api.permissions import IsAuthenticated
-from mreg.api.treetop import authorize_policy_stack, policy_any, policy_leaf
+from mreg.api.treetop import authorize_policy_stack, policy_any, policy_is_configured, policy_leaf
 from mreg.models.auth import User
 from mreg.models.host import Host
 from mreg.models.network import NetGroupRegexPermission
-from hostpolicy.models import HostPolicyRole
 
 
 class IsSuperOrHostPolicyAdminOrReadOnly(IsAuthenticated):
-    """
-    Permit user if in super or group admin group, or has been granted access through a
-    NetGroupRegexPermission, else read only.
-    """
+    """Authorize host-policy CRUD and role membership changes."""
 
     def has_permission(self, request, view):
         if not super().has_permission(request, view):
             return False
 
-        user = User.from_request(request)
         if request.method in SAFE_METHODS:
-            legacy = True
-        elif user.is_mreg_superuser_or_hostpolicy_admin:
-            legacy = True
-        else:
-            legacy = self._legacy_role_host_permission(request, view)
+            return self.authorize_endpoint(legacy_decision=True, request=request, view=view)
 
-        if request.method not in SAFE_METHODS and view.__class__.__name__ in {
-            "HostPolicyRoleHostsDetail",
-            "HostPolicyRoleHostsList",
-        }:
-            return self._authorize_role_host_membership(
-                request=request,
-                view=view,
-                legacy=legacy,
-            )
-        if request.method not in SAFE_METHODS and view.__class__.__name__ in {
-            "HostPolicyRoleAtomsDetail",
-            "HostPolicyRoleAtomsList",
-        }:
-            role_name = str(view.kwargs.get("name") or "any")
+        legacy = User.from_request(request).is_mreg_superuser_or_hostpolicy_admin
+        if legacy and not policy_is_configured():
+            return True
+        relation = getattr(view, "m2m_field", None)
+        if relation == "hosts":
+            return self._authorize_role_host_membership(request=request, view=view, legacy=legacy)
+        if relation == "atoms":
+            role_name = str(view.kwargs.get("name") or "any").lower()
             return authorize_policy_stack(
                 legacy,
                 request=request,
@@ -56,75 +43,38 @@ class IsSuperOrHostPolicyAdminOrReadOnly(IsAuthenticated):
             legacy_decision=legacy,
             request=request,
             view=view,
-            data=request.data if isinstance(request.data, dict) else None,
+            data=self._policy_input(request, legacy),
             fallback_action="hostpolicy_admin_access",
         )
 
     def _authorize_role_host_membership(self, *, request, view, legacy: bool) -> bool:
-        role_name = str(view.kwargs.get("name") or "")
-        hostname = str(view.kwargs.get("host") or request.data.get("name") or "")
-        ips = tuple(
-            str(ip)
-            for ip in Host.objects.filter(name=hostname)
-            .exclude(ipaddresses__ipaddress=None)
-            .values_list("ipaddresses__ipaddress", flat=True)
-        )
+        role_name = str(view.kwargs.get("name") or "").lower()
+        hostname = view.kwargs.get("host")
+        if hostname is None and isinstance(request.data, Mapping):
+            hostname = request.data.get("name")
+        hostname = str(hostname or "").lower()
+        ips = tuple(Host.objects.filter(name=hostname, ipaddresses__isnull=False).values_list("ipaddresses__ipaddress", flat=True))
+        if not legacy:
+            permissions = NetGroupRegexPermission.find_perm(request.user.group_list, hostname, ips)
+            legacy = permissions.filter(labels__hostpolicyroles__name=role_name).exists()
+        if not policy_is_configured():
+            return legacy
         leaves = tuple(
             policy_leaf(
                 action="hostpolicy_role_host_membership_update",
                 resource_kind="HostPolicyRole",
                 resource_id=role_name or "any",
-                resource_attrs={
-                    "hostname": hostname,
-                    "ip": ip,
-                },
+                resource_attrs={"hostname": hostname, **({"ip": str(ip)} if ip is not None else {})},
             )
-            for ip in ips
-        )
-        root = (
-            policy_any(*leaves)
-            if leaves
-            else policy_leaf(
-                action="hostpolicy_role_host_membership_update",
-                resource_kind="HostPolicyRole",
-                resource_id=role_name or "any",
-                resource_attrs={"hostname": hostname},
-            )
+            for ip in ips or (None,)
         )
         return authorize_policy_stack(
             legacy,
             request=request,
-            root=root,
+            root=policy_any(*leaves),
             view=view,
             permission_class=self.__class__.__name__,
         )
-
-    @staticmethod
-    def _legacy_role_host_permission(request, view) -> bool:
-        name = view.kwargs.get("name")
-        if name is None:  # pragma: no cover
-            return False
-        if view.__class__.__name__ not in {
-            "HostPolicyRoleHostsDetail",
-            "HostPolicyRoleHostsList",
-        }:
-            return False
-        role_labels = HostPolicyRole.objects.filter(name=name).values_list("labels__name", flat=True)
-        if not any(role_labels):
-            return False
-        hostname = view.kwargs.get("host", request.data.get("name"))
-        if not hostname:  # pragma: no cover
-            return False
-        ips = list(
-            Host.objects.filter(name=hostname)
-            .exclude(ipaddresses__ipaddress=None)
-            .values_list("ipaddresses__ipaddress", flat=True)
-        )
-        permissions = NetGroupRegexPermission.find_perm(request.user.group_list, hostname, ips)
-        if not permissions.exists():
-            return False
-        permission_labels = permissions.values_list("labels__name", flat=True)
-        return any(label in permission_labels for label in role_labels)
 
     def has_m2m_change_permission(self, request, view):
         return True

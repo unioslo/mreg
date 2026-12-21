@@ -45,6 +45,13 @@ class PolicyRolloutTests(SimpleTestCase):
         self.assertTrue(all(call.args[2] == 4 for call in prometheus_value.call_args_list))
         self.assertIn("[6h]", prometheus_value.call_args_list[0].args[1])
 
+    def test_invalid_measurements_cannot_pass_rollout(self):
+        for counts in ((float("nan"), 0, 0), (20_000, -1, 0), (20_000, 0, float("inf")), (20_000, 20_001, 0)):
+            with self.subTest(counts=counts):
+                self.assertFalse(evaluate_rollout(RolloutSnapshot(*counts), RolloutThresholds()).ready)
+        for limits in (RolloutThresholds(min_comparisons=0), RolloutThresholds(max_error_rate=float("nan"))):
+            self.assertFalse(evaluate_rollout(RolloutSnapshot(20_000, 0, 0), limits).ready)
+
     def test_ready_snapshot_passes_every_gate(self) -> None:
         result = evaluate_rollout(
             RolloutSnapshot(

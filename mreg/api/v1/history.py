@@ -127,7 +127,7 @@ class HistoryLog:
     def perform_update(self, serializer):
         # Make sure to get the original data before serializer.save()
         if not hasattr(self, "orig_data"):
-            self.orig_data = self.get_serializer(self.get_object()).data
+            self.orig_data = self.get_serializer(serializer.instance).data
         super().perform_update(serializer)
         self.save_log(
             "update", serializer, serializer.validated_data, orig_data=self.orig_data

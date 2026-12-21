@@ -148,8 +148,10 @@ jobs:
     - name: Wait for mreg to become ready
       run: |
         for attempt in {1..30}; do
-          if curl --silent --show-error \
-            http://127.0.0.1:8000/api/meta/health/heartbeat >/dev/null; then
+          # This endpoint requires authentication. An HTTP 5xx is not readiness.
+          status=$(curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}' \
+            http://127.0.0.1:8000/api/meta/health/heartbeat || true)
+          if [[ "$status" == 401 || "$status" == 200 ]]; then
             exit 0
           fi
           if [ "$(docker inspect --format '{{.State.Running}}' mreg)" != "true" ]; then

@@ -3,9 +3,9 @@ groups:
     rules:
       - alert: MregTreeTopParityMismatchRateHigh
         expr: |
-          sum(rate(mreg_policy_parity_results_total{result="mismatch"}[30m]))
+          sum(increase(mreg_policy_parity_results_total{result="mismatch"}[30m]))
           /
-          clamp_min(sum(rate(mreg_policy_parity_results_total{result=~"match|mismatch"}[30m])), 1)
+          clamp_min(sum(increase(mreg_policy_parity_results_total{result=~"match|mismatch"}[30m])), 1)
           > 0.001
         for: 30m
         labels:
@@ -14,9 +14,9 @@ groups:
           summary: TreeTop endpoint parity mismatch rate exceeds 0.1%
       - alert: MregTreeTopParityErrorRateHigh
         expr: |
-          sum(rate(mreg_policy_parity_results_total{result="error"}[30m]))
+          sum(increase(mreg_policy_parity_results_total{result="error"}[30m]))
           /
-          clamp_min(sum(rate(mreg_policy_parity_results_total[30m])), 1)
+          clamp_min(sum(increase(mreg_policy_parity_results_total[30m])), 1)
           > 0.001
         for: 15m
         labels:

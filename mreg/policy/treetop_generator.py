@@ -57,6 +57,8 @@ IP_SCOPED_ACTIONS = (
     "ipaddress_create",
     "ipaddress_update",
     "ipaddress_delete",
+    "cname_update",
+    "cname_delete",
     "hinfo_create",
     "hinfo_update",
     "hinfo_delete",
@@ -69,9 +71,6 @@ IP_SCOPED_ACTIONS = (
     "naptr_create",
     "naptr_update",
     "naptr_delete",
-    "name_server_create",
-    "name_server_update",
-    "name_server_delete",
     "ptr_override_create",
     "ptr_override_update",
     "ptr_override_delete",
@@ -89,19 +88,14 @@ IP_SCOPED_ACTIONS = (
     "bacnet_id_delete",
 )
 
-HOSTNAME_SCOPED_ACTIONS = (
-    "cname_create",
-    "cname_update",
-    "cname_delete",
-)
-
 NETWORK_SCOPED_ACTIONS = (
     "community_create",
     "community_update",
     "community_delete",
-    "host_create",
-    "host_delete",
+    "host_community_mapping_create",
+    "host_community_mapping_delete",
 )
+
 
 class ConversionError(ValueError):
     """Raised when MREG API data cannot be converted safely."""
@@ -188,7 +182,7 @@ def parse_snapshot(text: str) -> tuple[tuple[NetworkPermission, ...], tuple[Host
     except json.JSONDecodeError as exc:
         raise ConversionError(f"Snapshot is not valid JSON: {exc}") from exc
     schema_version = payload.get("schema_version")
-    if isinstance(schema_version, bool) or schema_version != SNAPSHOT_SCHEMA_VERSION:
+    if type(schema_version) is not int or schema_version != SNAPSHOT_SCHEMA_VERSION:
         raise ConversionError(f"snapshot.schema_version must be {SNAPSHOT_SCHEMA_VERSION}")
 
     permission_rows = _array(payload.get("permissions"), "snapshot.permissions")
@@ -310,8 +304,11 @@ def _fetch_paginated_rows(
     ordering: str,
 ) -> list[Mapping[str, Any]]:
     query = urlencode({"ordering": ordering, "page_size": API_PAGE_SIZE})
-    next_url: str | None = f"{urljoin(base_url + '/', path.lstrip('/'))}?{query}"
+    endpoint = urljoin(base_url + "/", path.lstrip("/"))
+    next_url: str | None = f"{endpoint}?{query}"
     seen_urls: set[str] = set()
+    seen_ids: set[int] = set()
+    expected_count: int | None = None
     rows: list[Mapping[str, Any]] = []
 
     while next_url is not None:
@@ -319,6 +316,8 @@ def _fetch_paginated_rows(
             raise ConversionError(f"MREG API pagination loop detected at {next_url}")
         if not _same_origin(next_url, base_url):
             raise ConversionError(f"MREG API pagination URL changed origin: {next_url}")
+        if urlparse(next_url).path != urlparse(endpoint).path:
+            raise ConversionError(f"MREG API pagination URL changed endpoint: {next_url}")
         seen_urls.add(next_url)
         request = Request(next_url, headers={"Accept": "application/json"})
         # Do not allow urllib to copy the API token to a redirected request.
@@ -329,26 +328,44 @@ def _fetch_paginated_rows(
                 response_url = response.geturl()
                 if not _same_origin(response_url, base_url):
                     raise ConversionError(f"MREG API response changed origin: {response_url}")
+                if urlparse(response_url).path != urlparse(endpoint).path:
+                    raise ConversionError(f"MREG API response changed endpoint: {response_url}")
                 payload = _object(json.loads(response.read()), f"response from {next_url}")
         except HTTPError as exc:
             raise ConversionError(f"MREG API returned HTTP {exc.code} for {next_url}") from exc
         except URLError as exc:
             raise ConversionError(f"Unable to reach MREG API at {next_url}: {exc.reason}") from exc
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise ConversionError(f"MREG API returned invalid JSON for {next_url}: {exc}") from exc
 
         page_rows = _array(payload.get("results"), f"response from {next_url}.results")
-        rows.extend(
-            _object(row, f"response from {next_url}.results[{index}]")
-            for index, row in enumerate(page_rows)
-        )
-        following = payload.get("next")
+        for index, value in enumerate(page_rows):
+            row = _object(value, f"response from {next_url}.results[{index}]")
+            row_id = row.get("id")
+            if type(row_id) is not int or row_id in seen_ids:
+                raise ConversionError(f"Invalid or repeated row id {row_id!r} from {next_url}")
+            seen_ids.add(row_id)
+            rows.append(row)
+        if "next" not in payload:
+            raise ConversionError(f"response from {next_url} is missing next")
+        following = payload["next"]
         if following is None:
             next_url = None
         elif isinstance(following, str) and following:
             next_url = urljoin(next_url, following)
         else:
             raise ConversionError(f"response from {next_url}.next must be a URL or null")
+        # Page-number pagination can skip or repeat grants when the source
+        # changes mid-export. Never silently publish a truncated policy.
+        count = payload.get("count")
+        if type(count) is not int or count < 0 or (expected_count is not None and count != expected_count):
+            raise ConversionError(f"Invalid or changing result count from {endpoint}")
+        expected_count = count
+        if next_url is None:
+            if len(rows) != count:
+                raise ConversionError(f"Incomplete results from {endpoint}: got {len(rows)} of {count}")
+        elif not page_rows or len(rows) >= count:
+            raise ConversionError(f"Unexpected next page from {endpoint}")
     return rows
 
 
@@ -373,7 +390,8 @@ def fetch_policy_snapshot(base_url: str, token: str, timeout: float = 20.0) -> s
         path="/api/v1/permissions/netgroupregex/",
         token=token,
         timeout=timeout,
-        ordering="range,group",
+        # Multiple regexes can share a range and group. Break ties across pages.
+        ordering="range,group,id",
     )
     roles = _fetch_paginated_rows(
         base_url=base_url,
@@ -405,8 +423,9 @@ def _ranges(networks: Sequence[str], *, attribute: str = "ip") -> str:
 
 
 def _network_values(networks: Sequence[str]) -> str:
-    checks = [f'resource.network == {_quote(network)}' for network in networks]
-    return "(" + (" ||\n     ").join(checks) + ")"
+    # A set keeps the expression shallow even with thousands of networks.
+    values = ",\n     ".join(_quote(network) for network in networks)
+    return f"[{values}].contains(resource.network)"
 
 
 def _permit_ip_rule(group: str, regex: str, networks: Sequence[str]) -> str:
@@ -434,8 +453,7 @@ def _permit_hostname_rule(group: str, regex: str) -> str:
     return f'''@id("MREG.generated.{policy_id}")
 permit (
     principal in MREG::Group::{_quote(group)},
-    action in
-        {_actions(HOSTNAME_SCOPED_ACTIONS)},
+    action == MREG::Action::"cname_create",
     resource is MREG::Cname
 )
 when {{
@@ -540,37 +558,36 @@ def generate_policy(permissions: Sequence[NetworkPermission], roles: Sequence[Ho
 
     by_group = _group_values(permissions, "group")
     for (group,), networks_set in sorted(by_group.items()):
-        networks = _normalized_networks(networks_set)
-        rules.append(_permit_network_rule(group, networks))
+        # Unlike IP membership, network access tests exact CIDR equality.
+        # Collapsing two /25s would grant a new /24 and lose both /25 grants.
+        rules.append(_permit_network_rule(group, sorted(networks_set)))
         rule_ids.append(_stable_name("netgroup_network", group))
 
+    roles_by_label: dict[str, set[str]] = {}
+    for role in roles:
+        for label in role.labels:
+            roles_by_label.setdefault(label, set()).add(role.name)
+
     role_networks: dict[tuple[str, str, str], set[str]] = {}
-    used_legacy_labels: set[str] = set()
     for permission in permissions:
-        permission_labels = set(permission.labels)
-        if not permission_labels:
-            continue
-        for role in roles:
-            shared = permission_labels.intersection(role.labels)
-            if not shared:
-                continue
-            used_legacy_labels.update(shared)
-            key = (permission.group, permission.regex, role.name)
-            role_networks.setdefault(key, set()).add(permission.network)
+        for label in permission.labels:
+            for role_name in roles_by_label.get(label, ()):
+                key = (permission.group, permission.regex, role_name)
+                role_networks.setdefault(key, set()).add(permission.network)
 
     for (group, regex, role_name), networks_set in sorted(role_networks.items()):
         rules.append(_permit_role_rule(group, regex, role_name, _normalized_networks(networks_set)))
         rule_ids.append(_stable_name("hostpolicy_role", group, regex, role_name))
 
     permission_labels = {label for permission in permissions for label in permission.labels}
-    role_labels = {label for role in roles for label in role.labels}
+    role_labels = roles_by_label.keys()
     report_data = {
         "permission_rows": len(permissions),
         "role_rows": len(roles),
         "unique_regexes": len(regexes),
         "generated_rules": len(rule_ids),
         "generated_role_rules": len(role_networks),
-        "unused_permission_labels": sorted(permission_labels - used_legacy_labels),
+        "unused_permission_labels": sorted(permission_labels - role_labels),
         "unmatched_role_labels": sorted(role_labels - permission_labels),
         "derived_labels": {regex: _stable_name("netgroup", regex) for regex in regexes},
         "policy_ids": sorted(rule_ids),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -39,6 +40,12 @@ class RolloutEvaluation:
 
 def evaluate_rollout(snapshot: RolloutSnapshot, thresholds: RolloutThresholds) -> RolloutEvaluation:
     """Evaluate every rollout gate and return all failures at once."""
+    if not all(math.isfinite(value) and value >= 0 for value in (snapshot.comparisons, snapshot.mismatches, snapshot.errors)):
+        return RolloutEvaluation(False, ("invalid Prometheus counts",))
+    if snapshot.mismatches > snapshot.comparisons:
+        return RolloutEvaluation(False, ("mismatch count exceeds total comparisons",))
+    if thresholds.min_comparisons < 1 or not all(0 <= rate <= 1 for rate in (thresholds.max_mismatch_rate, thresholds.max_error_rate)):
+        return RolloutEvaluation(False, ("invalid rollout thresholds",))
     reasons: list[str] = []
     if snapshot.comparisons < thresholds.min_comparisons:
         reasons.append(f"comparisons {snapshot.comparisons:g} < {thresholds.min_comparisons}")
@@ -55,7 +62,9 @@ def _prometheus_value(base_url: str, query: str, timeout: float) -> float:
         payload = json.load(response)
     if payload.get("status") != "success":
         raise RuntimeError(f"Prometheus query failed: {payload}")
-    results = payload.get("data", {}).get("result", [])
+    results = payload["data"]["result"]
+    if not isinstance(results, list) or len(results) > 1:
+        raise RuntimeError("Expected a single aggregate Prometheus result")
     if not results:
         return 0.0
     return float(results[0]["value"][1])

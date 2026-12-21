@@ -11,8 +11,10 @@ integration is request-scoped, synchronous, bundle-based, and has three modes:
 
 An empty `MREG_POLICY_BASE_URL` makes the default `shadow` mode behave like
 `off`. `enforce` requires a URL at startup and has no legacy error fallback.
-Authentication remains local; token acquisition, health checks, metrics, schema,
-and admin pages are the explicit policy exemptions.
+MREG authenticates requests locally. Token acquisition and revocation, health
+checks, metrics, schema, and admin pages are exempt from TreeTop evaluation.
+Health checks still require authentication. Users can revoke a local token
+even during a policy service outage.
 
 ## Why there is no queue or async dispatcher
 

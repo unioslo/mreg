@@ -32,9 +32,6 @@ permit (
          MREG::Action::"naptr_read",
          MREG::Action::"net_group_regex_permission_read",
          MREG::Action::"network_excluded_range_read",
-         MREG::Action::"network_policy_attribute_read",
-         MREG::Action::"network_policy_attribute_value_read",
-         MREG::Action::"network_policy_read",
          MREG::Action::"network_read",
          MREG::Action::"ptr_override_read",
          MREG::Action::"reverse_zone_delegation_read",
@@ -99,7 +96,6 @@ permit (
          MREG::Action::"naptr_delete",
          MREG::Action::"name_server_create",
          MREG::Action::"name_server_update",
-         MREG::Action::"name_server_delete",
          MREG::Action::"ptr_override_create",
          MREG::Action::"ptr_override_update",
          MREG::Action::"ptr_override_delete",
@@ -140,20 +136,23 @@ permit (
          MREG::Action::"network_excluded_range_create",
          MREG::Action::"network_excluded_range_update",
          MREG::Action::"network_excluded_range_delete",
+         MREG::Action::"network_policy_read",
          MREG::Action::"network_policy_create",
          MREG::Action::"network_policy_update",
          MREG::Action::"network_policy_delete",
+         MREG::Action::"network_policy_attribute_read",
          MREG::Action::"network_policy_attribute_create",
          MREG::Action::"network_policy_attribute_update",
          MREG::Action::"network_policy_attribute_delete",
+         MREG::Action::"network_policy_attribute_value_read",
          MREG::Action::"network_policy_attribute_value_create",
          MREG::Action::"network_policy_attribute_value_update",
          MREG::Action::"network_policy_attribute_value_delete",
          MREG::Action::"community_create",
          MREG::Action::"community_update",
          MREG::Action::"community_delete",
-         MREG::Action::"host_create",
-         MREG::Action::"host_delete"],
+         MREG::Action::"host_community_mapping_create",
+         MREG::Action::"host_community_mapping_delete"],
     resource
 );
 
@@ -205,76 +204,72 @@ permit (
     resource
 );
 
-// These rules replace local post-policy denials in authoritative mode.
-@id("MREG.invalid_or_unprivileged_dns_wildcard")
-forbid (
+// Match the proposed DNS record name independently of the attached host.
+// The endpoint requires both this decision and the host/IP decision.
+@id("MREG.proposed_dns_name")
+permit (
     principal,
-    action in
-        [MREG::Action::"host_create",
-         MREG::Action::"host_update",
-         MREG::Action::"cname_create",
-         MREG::Action::"cname_update",
-         MREG::Action::"hinfo_create",
-         MREG::Action::"hinfo_update",
-         MREG::Action::"loc_create",
-         MREG::Action::"loc_update",
-         MREG::Action::"mx_create",
-         MREG::Action::"mx_update",
-         MREG::Action::"naptr_create",
-         MREG::Action::"naptr_update",
-         MREG::Action::"name_server_create",
-         MREG::Action::"name_server_update",
-         MREG::Action::"ptr_override_create",
-         MREG::Action::"ptr_override_update",
-         MREG::Action::"sshfp_create",
-         MREG::Action::"sshfp_update",
-         MREG::Action::"srv_create",
-         MREG::Action::"srv_update",
-         MREG::Action::"txt_create",
-         MREG::Action::"txt_update"],
+    action == MREG::Action::"dns_name_update",
     resource
 )
 when {
-    resource has nameLabels &&
-    resource.nameLabels.contains("dns_wildcard") &&
-    principal != MREG::User::"super" &&
-    !(principal in MREG::Group::"default-super-group") &&
-    (!resource.nameLabels.contains("dns_wildcard_valid_depth") ||
-     !(principal in MREG::Group::"default-dns-wildcard-group"))
+    (resource is MREG::Cname || resource is MREG::Srv) &&
+    resource has hostname && resource.hostname != ""
 };
 
-@id("MREG.unprivileged_dns_underscore")
+@id("MREG.restricted_dns_name")
 forbid (
     principal,
     action in
         [MREG::Action::"host_create",
          MREG::Action::"host_update",
+         MREG::Action::"host_delete",
+         MREG::Action::"host_contacts_create",
+         MREG::Action::"host_contacts_delete",
+         MREG::Action::"ipaddress_create",
+         MREG::Action::"ipaddress_update",
+         MREG::Action::"ipaddress_delete",
+         MREG::Action::"dns_name_update",
          MREG::Action::"cname_create",
          MREG::Action::"cname_update",
+         MREG::Action::"cname_delete",
          MREG::Action::"hinfo_create",
          MREG::Action::"hinfo_update",
+         MREG::Action::"hinfo_delete",
          MREG::Action::"loc_create",
          MREG::Action::"loc_update",
+         MREG::Action::"loc_delete",
          MREG::Action::"mx_create",
          MREG::Action::"mx_update",
+         MREG::Action::"mx_delete",
          MREG::Action::"naptr_create",
          MREG::Action::"naptr_update",
+         MREG::Action::"naptr_delete",
          MREG::Action::"name_server_create",
          MREG::Action::"name_server_update",
          MREG::Action::"ptr_override_create",
          MREG::Action::"ptr_override_update",
+         MREG::Action::"ptr_override_delete",
          MREG::Action::"sshfp_create",
          MREG::Action::"sshfp_update",
+         MREG::Action::"sshfp_delete",
+         MREG::Action::"srv_create",
+         MREG::Action::"srv_update",
+         MREG::Action::"srv_delete",
          MREG::Action::"txt_create",
-         MREG::Action::"txt_update"],
+         MREG::Action::"txt_update",
+         MREG::Action::"txt_delete"],
     resource
 )
 when {
     resource has nameLabels &&
-    resource.nameLabels.contains("dns_underscore") &&
-    principal != MREG::User::"super" &&
     !(principal in MREG::Group::"default-super-group") &&
-    !(principal in MREG::Group::"default-dns-underscore-group")
+    ((resource.nameLabels.contains("dns_wildcard") &&
+      (!resource.nameLabels.contains("dns_wildcard_valid_depth") ||
+       !(principal in MREG::Group::"default-dns-wildcard-group"))) ||
+     (resource.nameLabels.contains("dns_underscore") &&
+      !(resource is MREG::Srv) &&
+      !(principal in MREG::Group::"default-dns-underscore-group")))
 };
 
 @id("MREG.unprivileged_restricted_ip")
@@ -310,7 +305,6 @@ when {
      resource.ip.isInRange(ip("2001:db8::1/128")) ||
      resource.ip.isInRange(ip("2001:db8::2/128")) ||
      resource.ip.isInRange(ip("2001:db8::3/128"))) &&
-    principal != MREG::User::"super" &&
     !(principal in MREG::Group::"default-super-group") &&
     !(principal in MREG::Group::"default-networkadmin-group")
 };

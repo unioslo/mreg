@@ -69,9 +69,9 @@ Useful PromQL:
 
 ```promql
 # Policy mismatch rate
-sum(rate(mreg_policy_parity_results_total{result="mismatch"}[30m]))
+sum(increase(mreg_policy_parity_results_total{result="mismatch"}[30m]))
 /
-clamp_min(sum(rate(mreg_policy_parity_results_total{result=~"match|mismatch"}[30m])), 1)
+clamp_min(sum(increase(mreg_policy_parity_results_total{result=~"match|mismatch"}[30m])), 1)
 
 # p95 synchronous TreeTop latency
 histogram_quantile(
@@ -80,7 +80,7 @@ histogram_quantile(
 )
 
 # Average checks in each endpoint stack
-rate(mreg_policy_stack_size_sum[5m])
+increase(mreg_policy_stack_size_sum[5m])
 /
-clamp_min(rate(mreg_policy_stack_size_count[5m]), 1)
+clamp_min(increase(mreg_policy_stack_size_count[5m]), 1)
 ```

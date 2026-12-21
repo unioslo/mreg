@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_PATH = Path("treetop/data/mreg.cedarschema")
+SCHEMA_PATH = ROOT / "treetop/data/mreg.cedarschema"
 CONTRACTS_PATH = ROOT / "mreg/policy/contracts.py"
 
 

@@ -16,7 +16,6 @@ from mreg.utils import display_name
 class M2MPermissions:
 
     def perform_m2m_alteration(self, method, instance):
-        self.check_m2m_update_permission(self.request)
         method(instance)
 
     def check_m2m_update_permission(self, request):
@@ -84,6 +83,7 @@ class M2MDetail(M2MBase, ABC):
 
     def delete(self, request, *args, **kwargs):
         instance = self.get_object()
+        self.check_m2m_update_permission(request)
         self.perform_m2m_alteration(self.m2mrelation.remove, instance)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -111,6 +111,8 @@ class M2MList(M2MBase, ABC):
             name = request.data['name']
             if qs.filter(name=name).exists():
                 raise Conflict(f'{name} already in {self.m2m_field}')
+            # Creating a previously unknown owner is itself a write.
+            self.check_m2m_update_permission(request)
             if self.m2m_create_if_missing:
                 instance, created = self.m2m_object.objects.get_or_create(name=name)
             else:

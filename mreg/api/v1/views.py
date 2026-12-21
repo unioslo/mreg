@@ -22,7 +22,6 @@ from mreg.api.permissions import (
     HostContactsPermission,
     IsNetworkAdminOrReadOnly,
     IsGrantedNetGroupRegexPermission,
-    IsGrantedReservedAddressPermission,
     IsSuperOrAdminOrReadOnly,
 )
 from mreg.mixins import LowerCaseLookupMixin
@@ -190,7 +189,6 @@ class MregRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
     location_lookup_safe = ""
 
     def perform_update(self, serializer, **kwargs):
-        super().perform_update(serializer)
         serializer.save(**kwargs)
 
     def patch(self, request, *args, **kwargs):
@@ -267,11 +265,8 @@ class MregPermissionsUpdateDestroy:
         self.check_destroy_permissions(self.request, instance)
         super().perform_destroy(instance)
 
-    def perform_update(self, serializer, **kwargs):
-        # Custom check update permissions
+    def perform_update(self, serializer):
         self.check_update_permissions(self.request, serializer)
-        self.orig_data = self.get_serializer(self.get_object()).data
-        serializer.save(**kwargs)
         super().perform_update(serializer)
 
     def check_destroy_permissions(self, request, validated_serializer):
@@ -298,13 +293,11 @@ class MregPermissionsListCreateAPIView(MregListCreateAPIView):
 
 
 class HostPermissionsUpdateDestroy(HostLogMixin, MregPermissionsUpdateDestroy):
-    # permission_classes = settings.MREG_PERMISSION_CLASSES
-    permission_classes = (IsGrantedNetGroupRegexPermission, IsGrantedReservedAddressPermission)
+    permission_classes = (IsGrantedNetGroupRegexPermission,)
 
 
 class HostPermissionsListCreateAPIView(HostLogMixin, MregPermissionsListCreateAPIView):
-    # permission_classes = settings.MREG_PERMISSION_CLASSES
-    permission_classes = (IsGrantedNetGroupRegexPermission, IsGrantedReservedAddressPermission)
+    permission_classes = (IsGrantedNetGroupRegexPermission,)
 
 
 class CnameList(HostPermissionsListCreateAPIView):
@@ -401,6 +394,8 @@ class HostList(HostPermissionsListCreateAPIView):
     ```
     """
 
+    # Creation with an address validates an IpaddressSerializer as its last step.
+    policy_resource_kind = "Host"
     queryset = Host.objects.get_queryset().order_by("id")
     serializer_class = HostSerializer
     filterset_class = HostFilterSet
@@ -412,10 +407,14 @@ class HostList(HostPermissionsListCreateAPIView):
         """Create a host, optionally with an IP address."""
         community = None
         if "network_community" in request.data:
-            community_id = request.data.pop("network_community")
-            community = Community.objects.filter(id=community_id).first()
+            community_id = request.data.get("network_community")
+            try:
+                community = Community.objects.select_related("network").filter(id=community_id).first()
+            except (TypeError, ValueError, OverflowError):
+                raise ValidationError({"network_community": "A valid integer is required."})
             if not community:
                 raise NotFound(f"Community '{community_id}' not found")
+        self.requested_community = community
 
         if "name" in request.data:
             if self.queryset.filter(name=request.data["name"]).exists():
@@ -435,6 +434,7 @@ class HostList(HostPermissionsListCreateAPIView):
 
         # request.data is immutable
         hostdata = request.data.copy()
+        hostdata.pop("network_community", None)
 
         # Hostdata *may* be MultiValueDict, which means that pop will return a list, even if get
         # would return a single value...
@@ -1224,44 +1224,23 @@ class TxtDetail(HostPermissionsUpdateDestroy, MregRetrieveUpdateDestroyAPIView):
     serializer_class = TxtSerializer
 
 
-class NetGroupRegexPermissionList(MregListCreateAPIView):
-    """ """
-
-    queryset = NetGroupRegexPermission.objects.all().order_by("id")
+class NetGroupRegexPermissionMixin:
     serializer_class = NetGroupRegexPermissionSerializer
     permission_classes = (IsSuperOrAdminOrReadOnly,)
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and policy_enforcement_enabled():
+            raise Conflict("NetGroupRegexPermission is bundle-managed while TreeTop enforcement is enabled.")
+
+
+class NetGroupRegexPermissionList(NetGroupRegexPermissionMixin, MregListCreateAPIView):
+    queryset = NetGroupRegexPermission.objects.prefetch_related("labels").order_by("id")
     filterset_class = NetGroupRegexPermissionFilterSet
 
-    def post(self, request, *args, **kwargs):
-        if policy_enforcement_enabled():
-            raise Conflict("NetGroupRegexPermission is bundle-managed while TreeTop enforcement is enabled.")
-        return super().post(request, *args, **kwargs)
 
-
-class NetGroupRegexPermissionDetail(MregRetrieveUpdateDestroyAPIView):
-    """ """
-
-    queryset = NetGroupRegexPermission.objects.all().order_by("id")
-    serializer_class = NetGroupRegexPermissionSerializer
-    permission_classes = (IsSuperOrAdminOrReadOnly,)
-
-    def _reject_bundle_managed_write(self):
-        raise Conflict("NetGroupRegexPermission is bundle-managed while TreeTop enforcement is enabled.")
-
-    def put(self, request, *args, **kwargs):
-        if policy_enforcement_enabled():
-            return self._reject_bundle_managed_write()
-        return super().put(request, *args, **kwargs)
-
-    def patch(self, request, *args, **kwargs):
-        if policy_enforcement_enabled():
-            return self._reject_bundle_managed_write()
-        return super().patch(request, *args, **kwargs)
-
-    def delete(self, request, *args, **kwargs):
-        if policy_enforcement_enabled():
-            return self._reject_bundle_managed_write()
-        return super().delete(request, *args, **kwargs)
+class NetGroupRegexPermissionDetail(NetGroupRegexPermissionMixin, MregRetrieveUpdateDestroyAPIView):
+    queryset = NetGroupRegexPermission.objects.all()
 
 
 def _get_iprange(kwargs):

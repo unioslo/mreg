@@ -127,15 +127,16 @@ class HostPolicyAtomDetail(HostPolicyAtomLogMixin, LowerCaseLookupMixin, MregRet
 
 
 def _role_prefetcher(qs):
-    return qs.prefetch_related(Prefetch(
-               'hosts', queryset=Host.objects.order_by('name'))
-               ).prefetch_related(Prefetch(
-                'atoms', queryset=HostPolicyAtom.objects.order_by('name')))
+    return qs.prefetch_related(
+        Prefetch("hosts", queryset=Host.objects.only("name").order_by("name")),
+        Prefetch("atoms", queryset=HostPolicyAtom.objects.only("name").order_by("name")),
+        "labels",
+    )
 
 
 class HostPolicyRoleList(HostPolicyRoleLogMixin, LowerCaseLookupMixin, MregListCreateAPIView):
 
-    queryset = HostPolicyRole.objects.all()
+    queryset = _role_prefetcher(HostPolicyRole.objects.all())
     serializer_class = serializers.HostPolicyRoleSerializer
     permission_classes = (IsSuperOrHostPolicyAdminOrReadOnly, )
     lookup_field = 'name'
