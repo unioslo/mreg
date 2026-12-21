@@ -84,16 +84,8 @@ Controls how MREG uses TreeTop. Default: `shadow`
   complete endpoint decision, and return the legacy decision.
 - `enforce`: make that same synchronous endpoint decision authoritative.
 
-`enforce` requires a non-empty `MREG_POLICY_BASE_URL`; invalid values or a
-missing enforcement URL stop Django during configuration rather than silently
-falling back.
-
-## `MREG_POLICY_PARITY_ENABLED`
-
-Deprecated compatibility flag. Default: `True`
-
-When `MREG_POLICY_MODE` is unset, true maps to `shadow` and false maps to `off`.
-An explicit mode always takes precedence.
+Enforcement requires both a server URL and an approved revision. MREG uses
+the fixed `MREG` Cedar namespace. Set the mode explicitly to disable shadow checks.
 
 ## `MREG_POLICY_BASE_URL`
 
@@ -104,13 +96,18 @@ is a configuration error in `enforce` mode.
 
 Example: `http://localhost:9999`
 
-## `MREG_POLICY_NAMESPACE`
+## `MREG_POLICY_REVISION`
 
-Namespace used when constructing policy principal/action IDs. Default: `MREG`
+The approved bundle ID, policy hash and label-set hash joined with dots. Obtain the pin
+from `manage.py check_policy_server` on a trusted server with the reviewed bundle.
+The preflight checks all three values. Every authorization response must match the policy and label hashes. Shadow calls
+without a pin appear under `unverified` and cannot satisfy the rollout gate.
 
-Use Cedar-style `::` separators (commas are also accepted).
+## `MREG_POLICY_MAX_BATCH_SIZE`
 
-Example: `MREG` or `org::MREG`
+The maximum number of checks in a single endpoint decision defaults to 1024.
+Use a lower positive limit when the server advertises a smaller batch size.
+The server preflight checks the configured limit against `/api/v1/status`.
 
 ## `MREG_POLICY_PARITY_LOG_DETAILS`
 
@@ -144,7 +141,10 @@ circuit returns the legacy decision in `shadow` and denies in `enforce`.
 ## TreeTop enforcement rollout gates
 
 `manage.py check_policy_rollout` evaluates Prometheus telemetry before an
-operator enables policy enforcement. Defaults can be tuned with:
+operator enables policy enforcement. Pass `--job` with a deployment-specific
+Prometheus job name and set the approved revision. The gate requires write
+observations and fails on any new write allow. Skipped comparisons are reported
+separately. The aggregate thresholds are configurable.
 
 - `MREG_POLICY_ROLLOUT_MIN_COMPARISONS` (`10000`)
 - `MREG_POLICY_ROLLOUT_MAX_MISMATCH_RATE` (`0.001`)

@@ -11,6 +11,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("--prometheus-url", required=True)
+        parser.add_argument("--job", required=True, help="Prometheus job identifying this deployment")
         parser.add_argument("--window", default="24h")
         parser.add_argument("--timeout", type=float, default=10.0)
 
@@ -23,6 +24,7 @@ class Command(BaseCommand):
         try:
             snapshot = fetch_rollout_snapshot(
                 options["prometheus_url"],
+                job=options["job"], revision=settings.POLICY_REVISION,
                 window=options["window"],
                 timeout=options["timeout"],
             )
@@ -30,6 +32,7 @@ class Command(BaseCommand):
             raise CommandError(f"Unable to query Prometheus: {exc}") from exc
         evaluation = evaluate_rollout(snapshot, thresholds)
         summary = (
+            f"writes={snapshot.writes:g} new_write_allows={snapshot.new_write_allows:g} skipped={snapshot.skipped:g} "
             f"comparisons={snapshot.comparisons:g} "
             f"mismatch_rate={snapshot.mismatch_rate:.6f} "
             f"error_rate={snapshot.error_rate:.6f}"

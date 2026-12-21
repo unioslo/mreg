@@ -41,7 +41,8 @@ from mreg.api.serializers import (
     REPORTED_LIBRARY_VERSION_FIELDS,
     UserInfoSerializer,
 )
-from mreg.models.auth import User
+from mreg.models.auth import MregAdminGroup, User
+from mreg.api.treetop import administrative_roles, policy_enforcement_enabled
 from mreg.authentication import ExpiringTokenAuthentication
 from mreg.models.base import ExpiringToken
 from mreg.models.network import NetGroupRegexPermission
@@ -162,6 +163,8 @@ class TokenLogout(APIView):
 
 
 class TokenIsValid(APIView):
+    policy_resource_kind = "Generic"
+    policy_actions = {"read": "authenticated_access"}
     permission_classes = (IsAuthenticatedWithPolicy,)
 
     @extend_schema(responses={status.HTTP_200_OK: None})
@@ -205,7 +208,9 @@ class UserInfo(APIView):
 
         # Gather target user's information
         target_groups = target_user.group_list
-        target_permissions = NetGroupRegexPermission.objects.filter(group__in=target_groups).prefetch_related("labels")
+        roles = administrative_roles(target_groups)
+        enforcing = policy_enforcement_enabled()
+        target_permissions = [] if enforcing else NetGroupRegexPermission.objects.filter(group__in=target_groups).prefetch_related("labels")
 
         token = ExpiringToken.objects.filter(user=target_user).first()
         token_data = None
@@ -228,15 +233,16 @@ class UserInfo(APIView):
                 "active": target_user.is_active,
             },
             "mreg_status": {
-                "superuser": target_user.is_mreg_superuser,
-                "admin": target_user.is_mreg_admin,
-                "group_admin": target_user.is_mreg_hostgroup_admin,
-                "network_admin": target_user.is_mreg_network_admin,
-                "hostpolicy_admin": target_user.is_mreg_hostpolicy_admin,
-                "dns_wildcard_admin": target_user.is_mreg_dns_wildcard_admin,
-                "underscore_admin": target_user.is_mreg_dns_underscore_admin,
+                "superuser": MregAdminGroup.SUPERUSER in roles,
+                "admin": MregAdminGroup.ADMINUSER in roles,
+                "group_admin": MregAdminGroup.GROUP_ADMIN in roles,
+                "network_admin": MregAdminGroup.NETWORK_ADMIN in roles,
+                "hostpolicy_admin": MregAdminGroup.HOSTPOLICY_ADMIN in roles,
+                "dns_wildcard_admin": MregAdminGroup.DNS_WILDCARD in roles,
+                "underscore_admin": MregAdminGroup.DNS_UNDERSCORE in roles,
             },
             "groups": target_groups,
+            "permission_source": "treetop" if enforcing else "database",
             "permissions": [
                 {
                     "group": permission.group,
@@ -255,6 +261,8 @@ class UserInfo(APIView):
 ### Introspection views
 ###
 class MregVersion(APIView):
+    policy_resource_kind = "Generic"
+    policy_actions = {"read": "authenticated_access"}
     permission_classes = (IsAuthenticatedWithPolicy,)
 
     @extend_schema(responses={status.HTTP_200_OK: MregVersionSerializer})
@@ -266,6 +274,8 @@ class MregVersion(APIView):
 
 
 class MetaVersions(APIView):
+    policy_resource_kind = "Generic"
+    policy_actions = {"read": "network_admin_access"}
     permission_classes = (IsSuperOrNetworkAdminMember,)
 
     @extend_schema(responses={status.HTTP_200_OK: MetaVersionsSerializer})

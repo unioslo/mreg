@@ -54,6 +54,7 @@ class UserInfoSerializer(serializers.Serializer):
     django_status = DjangoUserStatusSerializer()
     mreg_status = MregUserStatusSerializer()
     groups = serializers.ListField(child=serializers.CharField())
+    permission_source = serializers.ChoiceField(choices=("database", "treetop"))
     permissions = UserPermissionSerializer(many=True)
 
 

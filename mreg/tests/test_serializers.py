@@ -150,14 +150,14 @@ class HostSerializerTests(TestCase):
         }
 
         with self.assertRaises(serializers.ValidationError):
-            serializer.create(validated_data)
+            serializer.create(serializer.validate(validated_data))
 
     def test_create_adds_contacts_from_string_and_ip(self):
         serializer = HostSerializer()
         serializer.initial_data = {"contacts": "new@example.com"}
         validated_data = {"name": "host-with-contact", "ipaddress": "10.0.0.2"}
 
-        host = serializer.create(validated_data)
+        host = serializer.create(serializer.validate(validated_data))
 
         self.assertEqual(host.get_contact_emails(), ["new@example.com"])
         self.assertTrue(Ipaddress.objects.filter(host=host, ipaddress="10.0.0.2").exists())
@@ -167,7 +167,7 @@ class HostSerializerTests(TestCase):
         serializer.initial_data = {"contacts": ["a@example.com", "b@example.com"]}
         validated_data = {"name": "host-with-contacts-list"}
 
-        host = serializer.create(validated_data)
+        host = serializer.create(serializer.validate(validated_data))
 
         self.assertCountEqual(host.get_contact_emails(), ["a@example.com", "b@example.com"])
 
@@ -188,7 +188,7 @@ class HostSerializerTests(TestCase):
         serializer.initial_data = {"contacts": "new@example.com"}
         validated_data = {"contacts": ["should-be-ignored"], "comment": "updated"}
 
-        updated = serializer.update(host, validated_data)
+        updated = serializer.update(host, serializer.validate(validated_data))
 
         self.assertEqual(updated.comment, "updated")
         self.assertEqual(updated.get_contact_emails(), ["new@example.com"])

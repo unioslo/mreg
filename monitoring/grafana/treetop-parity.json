@@ -6,7 +6,7 @@
       "id": 1,
       "title": "Endpoint parity mismatch rate",
       "type": "timeseries",
-      "targets": [{"expr": "sum(increase(mreg_policy_parity_results_total{result=\"mismatch\"}[5m])) / clamp_min(sum(increase(mreg_policy_parity_results_total{result=~\"match|mismatch\"}[5m])), 1)", "legendFormat": "mismatch"}],
+      "targets": [{"expr": "sum by (job, revision) (increase(mreg_policy_parity_results_total{result=~\"legacy_deny_policy_allow|legacy_allow_policy_deny\"}[5m])) / clamp_min(sum by (job, revision) (increase(mreg_policy_parity_results_total{result=~\"match|legacy_deny_policy_allow|legacy_allow_policy_deny\"}[5m])), 1)", "legendFormat": "mismatch"}],
       "fieldConfig": {"defaults": {"unit": "percentunit", "thresholds": {"steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.001}]}}, "overrides": []},
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0}
     },
@@ -14,7 +14,7 @@
       "id": 2,
       "title": "Endpoint parity error rate",
       "type": "timeseries",
-      "targets": [{"expr": "sum(increase(mreg_policy_parity_results_total{result=\"error\"}[5m])) / clamp_min(sum(increase(mreg_policy_parity_results_total[5m])), 1)", "legendFormat": "errors"}],
+      "targets": [{"expr": "sum by (job, revision) (increase(mreg_policy_parity_results_total{result=\"error\"}[5m])) / clamp_min(sum by (job, revision) (increase(mreg_policy_parity_results_total{result!=\"skipped\"}[5m])), 1)", "legendFormat": "errors"}],
       "fieldConfig": {"defaults": {"unit": "percentunit", "thresholds": {"steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.001}]}}, "overrides": []},
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}
     },

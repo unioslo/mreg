@@ -1,11 +1,17 @@
 groups:
   - name: mreg-treetop-rollout
     rules:
+      - alert: MregTreeTopNewWriteAllow
+        expr: sum by (job, revision) (increase(mreg_policy_parity_results_total{operation="write",result="legacy_deny_policy_allow"}[30m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: TreeTop allowed a write that legacy permissions denied
       - alert: MregTreeTopParityMismatchRateHigh
         expr: |
-          sum(increase(mreg_policy_parity_results_total{result="mismatch"}[30m]))
+          sum by (job, revision) (increase(mreg_policy_parity_results_total{result=~"legacy_deny_policy_allow|legacy_allow_policy_deny"}[30m]))
           /
-          clamp_min(sum(increase(mreg_policy_parity_results_total{result=~"match|mismatch"}[30m])), 1)
+          clamp_min(sum by (job, revision) (increase(mreg_policy_parity_results_total{result=~"match|legacy_deny_policy_allow|legacy_allow_policy_deny"}[30m])), 1)
           > 0.001
         for: 30m
         labels:
@@ -14,9 +20,9 @@ groups:
           summary: TreeTop endpoint parity mismatch rate exceeds 0.1%
       - alert: MregTreeTopParityErrorRateHigh
         expr: |
-          sum(increase(mreg_policy_parity_results_total{result="error"}[30m]))
+          sum by (job, revision) (increase(mreg_policy_parity_results_total{result="error"}[30m]))
           /
-          clamp_min(sum(increase(mreg_policy_parity_results_total[30m])), 1)
+          clamp_min(sum by (job, revision) (increase(mreg_policy_parity_results_total{result!="skipped"}[30m])), 1)
           > 0.001
         for: 15m
         labels:

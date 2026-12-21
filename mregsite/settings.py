@@ -24,7 +24,6 @@ import mreg.__about__
 from mreg.auth_backends import DIRECTORY_BACKENDS, LEGACY_BACKENDS
 from mreg.env import envvar, parse_protected_policy_attrs
 from mreg.policy.config import (
-    PolicyMode,
     resolve_policy_mode,
     validate_policy_configuration,
 )
@@ -45,11 +44,8 @@ LOG_LEVEL = envvar("MREG_LOG_LEVEL", "CRITICAL").upper()
 POLICY_PARITY_LOG_LEVEL = envvar("MREG_POLICY_PARITY_LOG_LEVEL", "WARNING").upper()
 POLICY_BASE_URL = envvar("MREG_POLICY_BASE_URL", "").strip()
 POLICY_MODE = envvar("MREG_POLICY_MODE", "")
-POLICY_PARITY_ENABLED = envvar("MREG_POLICY_PARITY_ENABLED", True)
-raw = (envvar("MREG_POLICY_NAMESPACE", "MREG") or "").strip()
-# Accept both Cedar-style `org::MREG` and comma-separated `org,MREG`.
-raw = raw.replace("::", ",")
-POLICY_NAMESPACE = [ns.strip() for ns in raw.split(",") if ns.strip()] or ["MREG"]
+POLICY_MAX_BATCH_SIZE = envvar("MREG_POLICY_MAX_BATCH_SIZE", 1024)
+POLICY_REVISION = envvar("MREG_POLICY_REVISION", "").strip()
 POLICY_PARITY_LOG_DETAILS = envvar("MREG_POLICY_PARITY_LOG_DETAILS", False)
 POLICY_TIMEOUT_SECONDS = envvar("MREG_POLICY_TIMEOUT_SECONDS", 5.0)
 POLICY_CIRCUIT_FAILURES = envvar("MREG_POLICY_CIRCUIT_FAILURES", 5)
@@ -479,18 +475,17 @@ if MREG_OIDC_ENABLED:
         "mreg.authentication.KeycloakBearerAuthentication",
     )
 
-# Resolve once after local overrides. An explicit mode takes precedence over
-# the deprecated parity flag, regardless of which settings source provided it.
+# Resolve after local overrides.
 try:
-    _policy_mode = resolve_policy_mode(POLICY_MODE, legacy_parity_enabled=POLICY_PARITY_ENABLED)
+    _policy_mode = resolve_policy_mode(POLICY_MODE)
     validate_policy_configuration(
         _policy_mode, POLICY_BASE_URL, timeout=POLICY_TIMEOUT_SECONDS,
         failures=POLICY_CIRCUIT_FAILURES, reset=POLICY_CIRCUIT_RESET_SECONDS,
+        max_batch_size=POLICY_MAX_BATCH_SIZE, revision=POLICY_REVISION,
     )
 except ValueError as exc:
     raise ImproperlyConfigured(str(exc)) from exc
 POLICY_MODE = _policy_mode.value
-POLICY_PARITY_ENABLED = _policy_mode == PolicyMode.SHADOW
 
 if TESTING or "CI" in os.environ:
     SUPERUSER_GROUP = "default-super-group"

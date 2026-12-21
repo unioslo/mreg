@@ -162,6 +162,7 @@ class HostPolicyRoleDetail(HostPolicyRoleLogMixin, LowerCaseLookupMixin, MregRet
 
 class HostPolicyM2MList(HostPolicyRoleLogMixin, M2MList,
                         HostPolicyPermissionsListCreateAPIView, ABC):
+    policy_resource_kind = "HostPolicyRole"
 
     lookup_field = 'name'
     cls = HostPolicyRole
@@ -169,6 +170,7 @@ class HostPolicyM2MList(HostPolicyRoleLogMixin, M2MList,
 
 class HostPolicyM2MDetail(HostPolicyRoleLogMixin, M2MDetail,
                           HostPolicyPermissionsUpdateDestroy, ABC):
+    policy_resource_kind = "HostPolicyRole"
 
     cls = HostPolicyRole
 

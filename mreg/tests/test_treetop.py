@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
+import httpx
+from treetop_client.client import TreeTopClient
 from rest_framework.test import APIRequestFactory
 
 from hostpolicy.api.permissions import IsSuperOrHostPolicyAdminOrReadOnly
@@ -59,7 +61,9 @@ class SynchronousPolicyStackTests(SimpleTestCase):
 
     def _client(self, *decisions: bool):
         client = Mock()
-        client.authorize.return_value = SimpleNamespace(results=[self._result(decision, index) for index, decision in enumerate(decisions)])
+        client.authorize.return_value = SimpleNamespace(
+            version=Mock(), results=[self._result(decision, index) for index, decision in enumerate(decisions)]
+        )
         return client
 
     def test_policy_contracts_reject_empty_values(self) -> None:
@@ -105,8 +109,10 @@ class SynchronousPolicyStackTests(SimpleTestCase):
 
     @patch("hostpolicy.api.permissions.policy_is_configured", return_value=True)
     @patch("hostpolicy.api.permissions.authorize_policy_stack", return_value=True)
+    @patch("hostpolicy.api.permissions.HostPolicyRole.objects")
     @patch("hostpolicy.api.permissions.Host.objects")
-    def test_hostpolicy_membership_sends_exact_role_and_raw_host(self, host_objects, authorize, configured) -> None:
+    def test_hostpolicy_membership_sends_exact_role_and_raw_host(self, host_objects, roles, authorize, configured) -> None:
+        roles.filter.return_value.values_list.return_value = []
         host_objects.filter.return_value.values_list.return_value = ["192.0.2.10"]
         request = self.factory.post("/api/v1/hostpolicy/roles/web/hosts/")
         view = SimpleNamespace(kwargs={"name": "web", "host": "web-1.example.org"})
@@ -197,7 +203,6 @@ class SynchronousPolicyStackTests(SimpleTestCase):
     def test_shadow_enabled_reflects_configuration_and_disable_scope(self) -> None:
         with (
             patch("mreg.api.treetop.POLICY_MODE", PolicyMode.SHADOW),
-            patch("mreg.api.treetop.POLICY_PARITY_ENABLED", True),
             patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"),
         ):
             self.assertTrue(policy_shadow_enabled())
@@ -214,7 +219,6 @@ class SynchronousPolicyStackTests(SimpleTestCase):
         get_client.return_value = self._client(True)
         with (
             patch("mreg.api.treetop.POLICY_MODE", PolicyMode.SHADOW),
-            patch("mreg.api.treetop.POLICY_PARITY_ENABLED", True),
             patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"),
         ):
             self.assertFalse(authorize_policy_stack(False, request=self._request(), root=self._leaf()))
@@ -235,38 +239,65 @@ class SynchronousPolicyStackTests(SimpleTestCase):
 
     @patch("mreg.api.treetop.MregUser.from_request")
     @patch("mreg.api.treetop._get_treetop_client")
-    def test_results_are_composed_by_response_index(self, get_client, from_request) -> None:
+    def test_sdk_rejects_malformed_batches_and_item_failures_deny_even_inside_or(self, get_client, from_request):
         from_request.return_value = self.user
-        client = self._client(True, False)
-        client.authorize.return_value.results.reverse()
-        get_client.return_value = client
-        with (
-            patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE),
-            patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"),
+        version = {"hash": "a" * 64, "loaded_at": "2026-01-01T00:00:00Z", "label_set": "b" * 64, "generation": 1}
+        allow = {"decision": "Allow", "policy_id": "approved", "version": version}
+        first = {"index": 0, "id": "mreg-0", "status": "success", "result": allow}
+        second = {**first, "index": 1, "id": "mreg-1"}
+        failed = {"index": 1, "id": "mreg-1", "status": "failed", "error": "invalid input"}
+        for results, failures in (
+            ([second, first], 1),
+            ([first, {**second, "id": "wrong"}], 1),
+            ([first], 1),
+            ([first, {**second, "result": {**allow, "version": {**version, "generation": 2}}}], 1),
+            ([first, failed], 0),
         ):
-            self.assertFalse(
-                authorize_policy_stack(
-                    True,
-                    request=self._request(),
-                    root=policy_all(self._leaf("one"), self._leaf("two")),
-                )
-            )
+            count = sum(item["status"] == "success" for item in results)
+            payload = {"results": results, "successful": count, "failed": len(results) - count, "version": version}
+            client = TreeTopClient(base_url="http://policy")
+            get_client.return_value = client
+            circuit = _SynchronousCircuitBreaker(1, 30)
+            with (
+                self.subTest(results=results),
+                httpx.Client(
+                    base_url="http://policy", transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+                ) as http,
+                patch.object(client, "_get_sync_client", return_value=http),
+                patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE),
+                patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"),
+                patch("mreg.api.treetop._circuit", circuit),
+            ):
+                root = policy_any(self._leaf("one"), self._leaf("two"))
+                self.assertFalse(authorize_policy_stack(True, request=self._request(), root=root))
+                self.assertEqual(circuit._failures, failures)
 
     @patch("mreg.api.treetop.MregUser.from_request")
     @patch("mreg.api.treetop._get_treetop_client")
-    def test_invalid_result_is_a_circuit_failure(self, get_client, from_request) -> None:
+    def test_large_batch_and_request_errors_do_not_trip_the_circuit(self, get_client, from_request):
         from_request.return_value = self.user
-        client = self._client(True)
-        client.authorize.return_value.results[0].id = "wrong"
+        client = self._client(*([True] * 1024))
         get_client.return_value = client
-        circuit = _SynchronousCircuitBreaker(2, 30)
+        circuit = _SynchronousCircuitBreaker(1, 30)
         with (
             patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE),
             patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"),
             patch("mreg.api.treetop._circuit", circuit),
         ):
-            self.assertFalse(authorize_policy_stack(True, request=self._request(), root=self._leaf()))
-        self.assertEqual(circuit._failures, 1)
+            for size in (1024, 1025):
+                root = policy_all(*(self._leaf(str(idx)) for idx in range(size)))
+                self.assertEqual(authorize_policy_stack(True, request=self._request(), root=root), size == 1024)
+            client.authorize.assert_called_once()
+            for code in (400, 413, 422):
+                circuit.failure(circuit.allow_call())
+                circuit._open_until = 1
+                client.authorize.side_effect = httpx.HTTPStatusError(
+                    "request rejected", request=httpx.Request("POST", "http://policy"), response=httpx.Response(code)
+                )
+                self.assertFalse(authorize_policy_stack(True, request=self._request(), root=self._leaf()))
+                self.assertIsNotNone(circuit.allow_call())
+                self.assertFalse(circuit._probe_in_flight)
+                self.assertEqual(circuit._failures, 0)
 
     @patch("mreg.api.treetop.MregUser.from_request")
     @patch("mreg.api.treetop._get_treetop_client")
@@ -281,7 +312,6 @@ class SynchronousPolicyStackTests(SimpleTestCase):
                 self.assertFalse(authorize_policy_stack(True, request=self._request(), root=self._leaf()))
             with (
                 patch("mreg.api.treetop.POLICY_MODE", PolicyMode.SHADOW),
-                patch("mreg.api.treetop.POLICY_PARITY_ENABLED", True),
             ):
                 self.assertTrue(authorize_policy_stack(True, request=self._request(), root=self._leaf()))
 
@@ -289,7 +319,6 @@ class SynchronousPolicyStackTests(SimpleTestCase):
     def test_disable_helper_only_disables_shadow(self, get_client) -> None:
         with (
             patch("mreg.api.treetop.POLICY_MODE", PolicyMode.SHADOW),
-            patch("mreg.api.treetop.POLICY_PARITY_ENABLED", True),
             patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"),
             disable_policy_parity(),
         ):
@@ -349,7 +378,7 @@ class SynchronousPolicyStackTests(SimpleTestCase):
     def test_invalid_leaf_denies_entire_or_stack(self, get_client, from_request):
         from_request.return_value = self.user
         root = policy_any(self._leaf("one"), self._leaf("two"))
-        for broken in ({"index": True}, {"result": None}, {"error": "invalid"}):
+        for broken in ({"result": None}, {"error": "invalid"}):
             client = self._client(True, True)
             get_client.return_value = client
             result = client.authorize.return_value.results[1]

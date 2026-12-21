@@ -16,6 +16,7 @@ from typing import TypeAlias
 
 from django.conf import settings
 from django.views import View
+import httpx
 from prometheus_client import Counter, Gauge, Histogram
 from rest_framework.request import Request
 import structlog
@@ -23,6 +24,7 @@ from treetop_client.client import TreeTopClient
 from treetop_client.models import (
     Action,
     AuthorizeResultBrief,
+    PolicyVersion,
     Request as TreeTopRequest,
     Resource as TreeTopResource,
     ResourceAttribute,
@@ -30,7 +32,7 @@ from treetop_client.models import (
     User as TreeTopUser,
 )
 
-from mreg.models.auth import User as MregUser
+from mreg.models.auth import MregAdminGroup, User as MregUser
 from mreg.policy.config import PolicyMode
 from mreg.policy.contracts import ENDPOINT_ATTRIBUTE_TYPES
 
@@ -38,9 +40,10 @@ from mreg.policy.contracts import ENDPOINT_ATTRIBUTE_TYPES
 logger = structlog.get_logger("mreg.policy.parity")
 
 POLICY_MODE = PolicyMode(getattr(settings, "POLICY_MODE", "shadow"))
-POLICY_PARITY_ENABLED = getattr(settings, "POLICY_PARITY_ENABLED", POLICY_MODE == PolicyMode.SHADOW)
 POLICY_BASE_URL = (getattr(settings, "POLICY_BASE_URL", "") or "").strip()
-POLICY_NAMESPACE = getattr(settings, "POLICY_NAMESPACE", ["MREG"])
+POLICY_NAMESPACE = ["MREG"]
+POLICY_REVISION = settings.POLICY_REVISION
+POLICY_MAX_BATCH_SIZE = settings.POLICY_MAX_BATCH_SIZE
 POLICY_PARITY_LOG_DETAILS = getattr(settings, "POLICY_PARITY_LOG_DETAILS", False)
 POLICY_TIMEOUT_SECONDS = getattr(settings, "POLICY_TIMEOUT_SECONDS", 5.0)
 POLICY_CIRCUIT_FAILURES = getattr(settings, "POLICY_CIRCUIT_FAILURES", 5)
@@ -60,8 +63,14 @@ POLICY_LEGACY_DECISIONS_TOTAL = Counter(
 POLICY_PARITY_RESULTS_TOTAL = Counter(
     "mreg_policy_parity_results_total",
     "Composite comparison outcomes between legacy and TreeTop.",
-    ["result"],
+    ["revision", "operation", "result"],
 )
+# Initialize rare outcomes before the first scrape so increase() sees a first mismatch.
+if POLICY_MODE == PolicyMode.SHADOW and POLICY_BASE_URL:
+    for operation in ("read", "write"):
+        for result in ("match", "legacy_deny_policy_allow", "legacy_allow_policy_deny", "error", "skipped"):
+            POLICY_PARITY_RESULTS_TOTAL.labels(POLICY_REVISION or "unverified", operation, result)
+POLICY_OVERSIZE_TOTAL = Counter("mreg_policy_oversize_total", "Stacks exceeding the configured batch limit.")
 POLICY_AUTHORIZE_CALLS_TOTAL = Counter(
     "mreg_policy_authorize_calls_total",
     "Synchronous calls to the TreeTop authorize endpoint.",
@@ -92,7 +101,7 @@ POLICY_AUTHORIZE_DURATION_SECONDS = Histogram(
 POLICY_STACK_SIZE = Histogram(
     "mreg_policy_stack_size",
     "Number of Cedar checks in one endpoint policy stack.",
-    buckets=[1, 2, 3, 5, 8, 13, 21],
+    buckets=[1, 2, 3, 5, 8, 13, 21, 64, 128, 256, 512, 1024],
 )
 POLICY_STACK_CONFLICTS_TOTAL = Counter(
     "mreg_policy_stack_conflicts_total",
@@ -328,9 +337,7 @@ def policy_enforcement_enabled() -> bool:
 
 def policy_shadow_enabled() -> bool:
     """Return whether synchronous shadow evaluation is active in this scope."""
-    return bool(
-        _current_policy_mode() == PolicyMode.SHADOW and POLICY_PARITY_ENABLED and POLICY_BASE_URL and _shadow_disabled_depth.get() == 0
-    )
+    return bool(_current_policy_mode() == PolicyMode.SHADOW and POLICY_BASE_URL and _shadow_disabled_depth.get() == 0)
 
 
 def policy_is_configured() -> bool:
@@ -347,7 +354,7 @@ def _corr_id(request: Request) -> str | None:
 
 
 def _qualified_resource_kind(kind: str) -> str:
-    return "::".join([*POLICY_NAMESPACE, kind]) if POLICY_NAMESPACE else kind
+    return "::".join([*POLICY_NAMESPACE, kind])
 
 
 def _build_resource_attrs(resource_attrs: Mapping[str, str]) -> dict[str, ResourceAttribute]:
@@ -427,14 +434,35 @@ def _request_policy_state(request: Request) -> _RequestPolicyState:
     return state
 
 
-def _result_decision(result: AuthorizeResultBrief, index: int) -> bool:
-    if type(result.index) is not int or result.index != index:
-        raise RuntimeError(f"Authorization result index {result.index} does not match {index}")
-    if result.id != f"mreg-{index}":
-        raise RuntimeError(f"Authorization result {index} has unexpected id={result.id!r}")
+class _RejectedCheck(RuntimeError):
+    """A failed item invalidates the whole tree, even inside an OR."""
+
+
+def _result_decision(result: AuthorizeResultBrief) -> bool:
     if not result.is_success() or result.get_decision() is None or result.error is not None:
-        raise RuntimeError(result.error or f"Authorization result {index} failed with status={result.status}")
+        raise _RejectedCheck(result.error or f"Authorization check failed with status={result.status}")
     return result.is_allowed()
+
+
+def administrative_roles(groups: list[str]) -> set[MregAdminGroup]:
+    """Map configured directory memberships to trusted, disjoint Cedar role IDs."""
+    memberships = set(groups)
+    roles = set()
+    for role in MregAdminGroup:
+        configured = getattr(settings, role.value, None)
+        if isinstance(configured, str):
+            configured = [configured]
+        if configured and not memberships.isdisjoint(configured):
+            roles.add(role)
+    return roles
+
+
+def _principal_groups(groups: list[str]) -> list[str]:
+    return [f"group/{group}" for group in groups] + sorted(f"role/{role.name.lower()}" for role in administrative_roles(groups))
+
+
+def policy_revision(version: PolicyVersion) -> str:
+    return f"{version.hash}.{version.label_set}"
 
 
 def _authorize_stack(
@@ -464,11 +492,16 @@ def _authorize_stack(
         raise RuntimeError(state.error)
     # Build locally before reserving the only half-open probe. A malformed
     # attribute should neither strand that probe nor count as a service outage.
-    principal = TreeTopUser.new(str(user.username), POLICY_NAMESPACE, groups=user.group_list)
+    size = sum(1 for _ in _iter_leaves(root))
+    POLICY_STACK_SIZE.observe(size)
+    if size > POLICY_MAX_BATCH_SIZE:
+        POLICY_OVERSIZE_TOTAL.inc()
+        state.error = f"Policy stack exceeds {POLICY_MAX_BATCH_SIZE} checks"
+        raise _RejectedCheck(state.error)
+    principal = TreeTopUser.new(str(user.username), POLICY_NAMESPACE, groups=_principal_groups(user.group_list))
     policy_requests = [
         _build_policy_request(principal, leaf.check, request_id=f"mreg-{index}") for index, leaf in enumerate(_iter_leaves(root))
     ]
-    POLICY_STACK_SIZE.observe(len(policy_requests))
     generation = _circuit.allow_call()
     if generation is None:
         state.error = "TreeTop circuit breaker is open"
@@ -480,12 +513,23 @@ def _authorize_stack(
             policy_requests,
             correlation_id=_corr_id(request),
         )
-        if len(response.results) != len(policy_requests):
-            raise RuntimeError(f"TreeTop returned {len(response.results)} results for {len(policy_requests)} checks")
-        ordered_results = sorted(response.results, key=lambda result: result.index)
-        decisions = tuple(_result_decision(result, index) for index, result in enumerate(ordered_results))
+        # The SDK validates count, order, request IDs and a consistent batch version.
+        version = response.version
+        context["policy_version"] = {
+            "hash": version.hash,
+            "label_set": version.label_set,
+            "generation": version.generation,
+            "loaded_at": version.loaded_at.isoformat(),
+        }
+        if POLICY_REVISION and policy_revision(version) != POLICY_REVISION.partition(".")[2]:
+            raise RuntimeError("TreeTop returned a different policy or label revision")
+        decisions = tuple(_result_decision(result) for result in response.results)
     except Exception as exc:
-        _circuit.failure(generation)
+        if isinstance(exc, _RejectedCheck) or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {400, 413, 422}):
+            # A valid rejection also completes a half-open availability probe.
+            _circuit.success(generation)
+        else:
+            _circuit.failure(generation)
         POLICY_AUTHORIZE_CALLS_TOTAL.labels(status="exception").inc()
         POLICY_AUTHORIZE_DURATION_SECONDS.labels(status="exception").observe(monotonic() - started)
         error = f"{type(exc).__name__}: {exc}"
@@ -538,7 +582,8 @@ def authorize_policy_stack(
     except Exception as exc:
         error = str(exc) if POLICY_PARITY_LOG_DETAILS else type(exc.__cause__ or exc).__name__
         _record_failure("authorize", error, **context)
-        _record_parity(legacy_decision, None, error, context)
+        if mode == PolicyMode.SHADOW:
+            _record_parity(legacy_decision, None, error, context)
         if mode == PolicyMode.ENFORCE:
             with suppress(Exception):
                 POLICY_ENFORCEMENT_RESULTS_TOTAL.labels(result="error_deny").inc()
@@ -548,12 +593,24 @@ def authorize_policy_stack(
 
     if cached:
         return policy_decision if mode == PolicyMode.ENFORCE else legacy_decision
-    _record_parity(legacy_decision, policy_decision, None, context)
+    if mode == PolicyMode.SHADOW:
+        _record_parity(legacy_decision, policy_decision, None, context)
     if mode == PolicyMode.ENFORCE:
         with suppress(Exception):
             POLICY_ENFORCEMENT_RESULTS_TOTAL.labels(result="allow" if policy_decision else "deny").inc()
         return policy_decision
     return legacy_decision
+
+
+def _comparison(method: str, result: str) -> None:
+    operation = "read" if method in {"GET", "HEAD", "OPTIONS"} else "write"
+    POLICY_PARITY_RESULTS_TOTAL.labels(POLICY_REVISION or "unverified", operation, result).inc()
+
+
+def record_skipped_decision(request: Request) -> None:
+    """Count early exits without including them in completed comparisons."""
+    if policy_shadow_enabled():
+        _comparison(request.method, "skipped")
 
 
 def _record_parity(
@@ -571,8 +628,8 @@ def _record_parity(
         elif legacy_decision == policy_decision:
             result = "match"
         else:
-            result = "mismatch"
-        POLICY_PARITY_RESULTS_TOTAL.labels(result=result).inc()
+            result = "legacy_deny_policy_allow" if policy_decision else "legacy_allow_policy_deny"
+        _comparison(str(context["method"]), result)
         _safe_log(
             logging.INFO if result == "match" else logging.WARNING,
             "policy_stack_result",
@@ -582,21 +639,3 @@ def _record_parity(
             error=error,
             context=context,
         )
-
-
-def policy_parity(
-    decision: bool,
-    *,
-    request: Request,
-    check: PolicyCheck,
-    view: View | None = None,
-    permission_class: str | None = None,
-) -> bool:
-    """Compatibility wrapper for a single-leaf endpoint stack."""
-    return authorize_policy_stack(
-        decision,
-        request=request,
-        root=PolicyLeaf(check),
-        view=view,
-        permission_class=permission_class,
-    )

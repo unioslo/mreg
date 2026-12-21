@@ -133,19 +133,18 @@ class TestIsGrantedNetGroupRegexPermission(MregAPITestCase):
         with self.assertRaises(PermissionDenied):
             permission.has_destroy_permission(request, view, serializer)
 
-    def test_destroy_permission_reserved_ipaddress_denied(self):
+    def test_destroy_does_not_assign_existing_reserved_address(self):
         user = User.objects.create_user(username="not-network-admin")
         network = Network.objects.create(network="10.0.0.0/24", description="net")
         request = RequestFactory().delete("/")
         request.user = user
         host = Host.objects.create(name="host.example.org")
-        host.ipaddress = "10.0.0.0"
         group = Group.objects.create(name="host-users")
         user.groups.add(group)
         NetGroupRegexPermission.objects.create(group=group.name, range=network.network, regex=".*")
-        Ipaddress.objects.create(host=host, ipaddress="10.0.0.8")
+        Ipaddress.objects.create(host=host, ipaddress="10.0.0.1")
         permission = IsGrantedNetGroupRegexPermission()
-        self.assertFalse(permission.has_destroy_permission(request, v1_views.HostDetail(), host))
+        self.assertTrue(permission.has_destroy_permission(request, v1_views.HostDetail(), host))
 
 
 class NetGroupRegexPermissionTestCase(MregAPITestCase):

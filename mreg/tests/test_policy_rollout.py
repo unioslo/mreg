@@ -35,12 +35,15 @@ class PolicyRolloutTests(SimpleTestCase):
         ):
             _prometheus_value("http://prometheus", "invalid", 2)
 
-    @patch("mreg.policy.rollout._prometheus_value", side_effect=[100, 1, 2])
+    @patch("mreg.policy.rollout._prometheus_value", side_effect=[100, 1, 2, 8, 0, 4])
     def test_fetch_rollout_snapshot_queries_every_gate(self, prometheus_value) -> None:
-        snapshot = fetch_rollout_snapshot("http://prometheus", window="6h", timeout=4)
+        revision = "a" * 64 + "." + "b" * 64 + "." + "c" * 64
+        snapshot = fetch_rollout_snapshot("http://prometheus", job="mreg", revision=revision, window="6h", timeout=4)
+        for call in prometheus_value.call_args_list:
+            self.assertIn(f'job="mreg",revision="{revision}"', call.args[1])
 
-        self.assertEqual(snapshot, RolloutSnapshot(100, 1, 2))
-        self.assertEqual(prometheus_value.call_count, 3)
+        self.assertEqual(snapshot, RolloutSnapshot(100, 1, 2, 8, 0, 4))
+        self.assertEqual(prometheus_value.call_count, 6)
         self.assertTrue(all(call.args[0] == "http://prometheus" for call in prometheus_value.call_args_list))
         self.assertTrue(all(call.args[2] == 4 for call in prometheus_value.call_args_list))
         self.assertIn("[6h]", prometheus_value.call_args_list[0].args[1])
@@ -52,9 +55,14 @@ class PolicyRolloutTests(SimpleTestCase):
         for limits in (RolloutThresholds(min_comparisons=0), RolloutThresholds(max_error_rate=float("nan"))):
             self.assertFalse(evaluate_rollout(RolloutSnapshot(20_000, 0, 0), limits).ready)
 
+    def test_read_only_or_new_write_allow_never_passes(self):
+        for case in (RolloutSnapshot(10000, 0, 0), RolloutSnapshot(10000, 1, 0, 200, 1)):
+            self.assertFalse(evaluate_rollout(case, RolloutThresholds()).ready)
+
     def test_ready_snapshot_passes_every_gate(self) -> None:
         result = evaluate_rollout(
             RolloutSnapshot(
+                writes=30,
                 comparisons=20_000,
                 mismatches=1,
                 errors=1,
@@ -68,6 +76,7 @@ class PolicyRolloutTests(SimpleTestCase):
     def test_failed_snapshot_reports_every_broken_gate(self) -> None:
         result = evaluate_rollout(
             RolloutSnapshot(
+                writes=30,
                 comparisons=100,
                 mismatches=5,
                 errors=5,

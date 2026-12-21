@@ -21,6 +21,7 @@ from mreg.mixins import LowerCaseLookupMixin
 from mreg.api.errors import Conflict
 from mreg.api.responses import created_response
 from mreg.api.permissions import IsSuperOrReadOnly
+from mreg.policy.resources import policy_read
 
 from .serializers import (ForwardZoneByHostnameSerializer, ForwardZoneDelegationSerializer, ForwardZoneSerializer,
                           ReverseZoneDelegationSerializer, ReverseZoneSerializer)
@@ -354,6 +355,7 @@ class ReverseZoneNameServerDetail(ZoneNameServerDetail):
     parameters=[OpenApiParameter("hostname", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: ForwardZoneByHostnameSerializer},
 )
+@policy_read(lambda view, request: ("ForwardZone", view.kwargs["hostname"].lower()))
 @api_view()
 def forward_zone_by_hostname(request, *args, **kwargs):
     """
@@ -398,6 +400,7 @@ class PlainTextRenderer(renderers.TemplateHTMLRenderer):
     ],
     responses={(status.HTTP_200_OK, "text/plain"): ZONE_FILE_TEXT_SCHEMA},
 )
+@policy_read(lambda view, request: ("ReverseZone" if view.kwargs["name"].endswith(".arpa") else "ForwardZone", view.kwargs["name"]))
 @api_view()
 @renderer_classes([PlainTextRenderer])
 def zone_file_detail(request, *args, **kwargs):

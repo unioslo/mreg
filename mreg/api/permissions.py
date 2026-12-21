@@ -14,17 +14,15 @@ from mreg.models.network import NetGroupRegexPermission, Network
 
 from mreg.models.auth import User, MregAdminGroup
 from mreg.api.treetop import (
-    PolicyCheck,
-    PolicyResource,
     authorize_policy_stack,
     policy_all,
     policy_any,
     policy_enforcement_enabled,
     policy_leaf,
-    policy_parity,
     policy_is_configured,
+    record_skipped_decision,
 )
-from mreg.policy.contracts import MEMBERSHIP_ACTIONS, snake_case
+from mreg.policy.contracts import ACTION_RESOURCES, snake_case
 from mreg.policy.resources import (
     adapter_for_kind,
     crud_operation_from_method,
@@ -45,117 +43,9 @@ if TYPE_CHECKING:  # pragma: no cover
 
 logger = get_logger()
 
-DEFAULT_RESOURCE_ATTRS = {"kind": "generic", "id": "any"}
 
-
-class ParityMixin:
-    """Translate legacy permission results into explicit policy contracts."""
-
-    _MEMBERSHIP_ACTIONS = {
-        MregAdminGroup.SUPERUSER: MEMBERSHIP_ACTIONS["superuser"],
-        MregAdminGroup.ADMINUSER: MEMBERSHIP_ACTIONS["admin"],
-        MregAdminGroup.GROUP_ADMIN: MEMBERSHIP_ACTIONS["group_admin"],
-        MregAdminGroup.NETWORK_ADMIN: MEMBERSHIP_ACTIONS["network_admin"],
-        MregAdminGroup.DNS_WILDCARD: MEMBERSHIP_ACTIONS["dns_wildcard"],
-        MregAdminGroup.DNS_UNDERSCORE: MEMBERSHIP_ACTIONS["dns_underscore"],
-        MregAdminGroup.HOSTPOLICY_ADMIN: MEMBERSHIP_ACTIONS["hostpolicy_admin"],
-    }
-
-    @staticmethod
-    def _stringify_attr_value(value: Any) -> str:
-        """Convert attribute values to strings for TreeTop resource attributes."""
-        return stringify_attribute(value)
-
-    @staticmethod
-    def _snake_case(value: str) -> str:
-        """Normalize model/resource names to snake_case action/resource tokens."""
-        return snake_case(value)
-
-    def _resource_kind_from_view(
-        self,
-        *,
-        view: "GenericAPIView",
-        validated_serializer: "Serializer | None" = None,
-        obj: Any = None,
-    ) -> str:
-        return resource_kind_from_view(view=view, validated_serializer=validated_serializer, obj=obj)
-
-    def _resource_id_from_view(
-        self,
-        *,
-        view: "GenericAPIView",
-        validated_serializer: "Serializer | None" = None,
-        obj: Any = None,
-        data: Mapping[str, Any] | None = None,
-        default: str = "any",
-    ) -> str:
-        """Resolve a stable resource identifier through its registered adapter."""
-        kind = self._resource_kind_from_view(view=view, validated_serializer=validated_serializer, obj=obj)
-        return resource_id_from_view(
-            view=view,
-            kind=kind,
-            validated_serializer=validated_serializer,
-            obj=obj,
-            data=data,
-            default=default,
-        )
-
-    def _crud_operation_from_method(self, method: str) -> str:
-        """Map an HTTP method to a CRUD operation token."""
-        return crud_operation_from_method(method)
-
-    def _crud_action(self, resource_kind: str, operation: str) -> str:
-        """Build a policy action name like `<resource>_<operation>`."""
-        contract = adapter_for_kind(resource_kind).contract
-        if operation not in contract.operations:
-            raise ValueError(f"{resource_kind} does not declare the {operation} policy operation")
-        return f"{self._snake_case(resource_kind)}_{operation}"
-
-    def _policy_action_from_view(
-        self,
-        *,
-        view: "GenericAPIView",
-        resource_kind: str,
-        operation: str,
-    ) -> str:
-        """Resolve an explicit custom action or the model-backed CRUD action."""
-        return policy_action_from_view(view=view, resource_kind=resource_kind, operation=operation)
-
-    def _normalize_resource_attrs(
-        self,
-        *,
-        resource_kind: str,
-        attrs: Mapping[str, Any] | None,
-    ) -> dict[str, str]:
-        """Normalize resource attributes to string values with a canonical kind."""
-        return adapter_for_kind(resource_kind).attributes(attrs)
-
-    def pp(
-        self,
-        *,
-        decision: bool,
-        action: str,
-        request: Request,
-        view: "GenericAPIView",
-        resource_kind: str = "Generic",
-        resource_id: str = "any",
-        resource_attrs: Mapping[str, str] | None = None,
-    ) -> bool:
-        """Authorize a single typed policy check."""
-        return policy_parity(
-            decision,
-            request=request,
-            view=view,
-            permission_class=self.__class__.__name__,
-            check=PolicyCheck(
-                action=action,
-                resource=PolicyResource(
-                    kind=resource_kind,
-                    id=resource_id,
-                    attrs=resource_attrs or DEFAULT_RESOURCE_ATTRS,
-                ),
-            ),
-        )
+class EndpointPolicyMixin:
+    """Authorize routes whose target is known during the DRF permission hook."""
 
     @staticmethod
     def _policy_input(request: Request, legacy: bool) -> Mapping[str, Any] | None:
@@ -173,42 +63,35 @@ class ParityMixin:
         validated_serializer: Serializer | None = None,
         obj: Any = None,
         data: Mapping[str, Any] | None = None,
-        fallback_action: str = "authenticated_access",
     ) -> bool:
         """Authorize one ordinary endpoint operation as a single-leaf stack."""
         if not policy_is_configured():
             return legacy_decision
         try:
-            resource_kind = self._resource_kind_from_view(
-                view=view,
-                validated_serializer=validated_serializer,
-                obj=obj,
-            )
-            operation = self._crud_operation_from_method(request.method)
-            action = self._policy_action_from_view(
+            if resolver := getattr(view, "policy_read_target", None):
+                resource_kind, resource_id = resolver(request)
+            else:
+                resource_kind = resource_kind_from_view(view=view, validated_serializer=validated_serializer, obj=obj)
+                resource_id = resource_id_from_view(
+                    view=view, kind=resource_kind, validated_serializer=validated_serializer, obj=obj, data=data
+                )
+            operation = crud_operation_from_method(request.method)
+            action = policy_action_from_view(
                 view=view,
                 resource_kind=resource_kind,
                 operation=operation,
             )
-            resource_id = self._resource_id_from_view(
-                view=view,
-                validated_serializer=validated_serializer,
-                obj=obj,
-                data=data,
-            )
-            attrs = self._normalize_resource_attrs(
-                resource_kind=resource_kind,
-                attrs=data,
-            )
+            if resource_kind not in ACTION_RESOURCES.get(action, ()):
+                raise ValueError("Invalid policy action/resource combination")
+            if resource_kind == "NetworkExcludedRange":
+                network = str(view.parent_network.network)
+                data = {"network": network}
+                resource_id = str(view.kwargs.get("pk", network))
+            attrs = adapter_for_kind(resource_kind).attributes(data)
         except ValueError:
-            # Only reads may use a generic action (e.g. version and history).
-            # A missing contract must never turn a write into authenticated access.
-            if request.method not in SAFE_METHODS:
-                return False if policy_enforcement_enabled() else legacy_decision
-            resource_kind = "Generic"
-            action = fallback_action
-            resource_id = str(next(iter(getattr(view, "kwargs", {}).values()), "any"))
-            attrs = DEFAULT_RESOURCE_ATTRS
+            logger.error("unregistered_policy_endpoint", view=type(view).__name__, method=request.method)
+            record_skipped_decision(request)
+            return False if policy_enforcement_enabled() else legacy_decision
         return authorize_policy_stack(
             legacy_decision,
             request=request,
@@ -242,7 +125,7 @@ class CRUDPermissionsMixin:
         return False
 
 
-class IsAuthenticated(DRFIsAuthenticated, CRUDPermissionsMixin, ParityMixin):
+class IsAuthenticated(DRFIsAuthenticated, CRUDPermissionsMixin, EndpointPolicyMixin):
     """
     Allows access only to authenticated users.
     """
@@ -280,17 +163,25 @@ class IsAuthenticated(DRFIsAuthenticated, CRUDPermissionsMixin, ParityMixin):
 
         return False
 
-    def deny_restricted_ipaddress(self, ip: str, request: Request, view: GenericAPIView) -> bool:
-        """Check all address restrictions with one network lookup."""
-        user = User.from_request(request)
-        if user.is_mreg_superuser or user.is_mreg_network_admin:
-            return False
+    @staticmethod
+    def _assignment(user: User, ip: str | None):
+        """One lookup supplies both the legacy check and the mandatory Cedar leaf."""
+        if not ip:
+            return None, False
         network = Network.objects.filter(network__net_contains_or_equals=ip).first()
-        if network is None:
-            return False
-        if network.is_reserved_ipaddress(ip):
-            return True
-        return not user.is_mreg_admin and ipaddress.ip_address(ip) == network.network.broadcast_address
+        reserved = network is not None and network.is_reserved_ipaddress(ip)
+        last = network is not None and ipaddress.ip_address(ip) == network.network.broadcast_address
+        denied = (
+            not policy_enforcement_enabled()
+            and not (user.is_mreg_superuser or user.is_mreg_network_admin)
+            and (reserved or (last and not user.is_mreg_admin))
+        )
+        return policy_leaf(
+            action="ip_assignment",
+            resource_kind="Ipaddress",
+            resource_id=str(ip),
+            resource_attrs={"ip": str(ip), "reserved": str(reserved).lower(), "lastAddress": str(last).lower()},
+        ), denied
 
 
 class IsAuthenticatedWithPolicy(IsAuthenticated):
@@ -315,7 +206,7 @@ class UserInfoPermission(IsAuthenticated):
         user = User.from_request(request)
         target_username = request.query_params.get("username") or user.username
         self_access = target_username == user.username
-        legacy = self_access or user.is_mreg_superuser_or_admin or user.is_mreg_hostgroup_admin
+        legacy = not policy_enforcement_enabled() and (self_access or user.is_mreg_superuser_or_admin or user.is_mreg_hostgroup_admin)
         return authorize_policy_stack(
             legacy,
             request=request,
@@ -356,11 +247,11 @@ class IsSuperGroupMember(IsAuthenticated):
         if not super().has_permission(request, view):
             return False
 
-        return self.pp(
-            decision=User.from_request(request).is_mreg_superuser,
-            action="is_superuser",
+        return authorize_policy_stack(
+            not policy_enforcement_enabled() and User.from_request(request).is_mreg_superuser,
             request=request,
             view=view,
+            root=policy_leaf(action="is_superuser", resource_kind="Generic", resource_id="any", resource_attrs={"kind": "generic"}),
         )
 
 
@@ -378,7 +269,9 @@ class _RolePermission(IsAuthenticated):
         user = User.from_request(request)
         # settings_groups_or_raise() may return the actual list from settings.
         # Never append superuser groups to that shared process-wide list.
-        legacy = user.is_mreg_superuser or user.is_member_of_any(self.membership.settings_groups_or_raise())
+        legacy = not policy_enforcement_enabled() and (
+            user.is_mreg_superuser or user.is_member_of_any(self.membership.settings_groups_or_raise())
+        )
         if not policy_is_configured():
             return legacy
         data = self._policy_input(request, legacy)
@@ -387,7 +280,6 @@ class _RolePermission(IsAuthenticated):
             request=request,
             view=view,
             data=data,
-            fallback_action=self._MEMBERSHIP_ACTIONS[self.membership],
         )
 
 
@@ -432,10 +324,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
         if request.method in SAFE_METHODS:
             return self.authorize_endpoint(legacy_decision=True, request=request, view=view)
 
-        if user.is_mreg_superuser_or_admin:
-            return True
-
-        if policy_enforcement_enabled():
+        if policy_enforcement_enabled() or user.is_mreg_superuser_or_admin:
             return True
 
         # Off and shadow must reject unauthorized requests before validation.
@@ -446,7 +335,10 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
         network_in_url = view.kwargs.get("network")
         if network_in_url:
             qs = qs.filter(range=network_in_url)
-        return qs.exists()
+        granted = qs.exists()
+        if not granted:
+            record_skipped_decision(request)
+        return granted
 
     def _target_policy_node(
         self,
@@ -485,7 +377,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
     ) -> str:
         """Translate an unregistered target into the legacy permission error."""
         try:
-            return self._resource_kind_from_view(
+            return resource_kind_from_view(
                 view=view,
                 validated_serializer=validated_serializer,
                 obj=obj,
@@ -495,7 +387,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
 
     @staticmethod
     def _record_name_node(name: str, resource_kind: str):
-        # CNAME and SRV have a DNS owner name distinct from the attached host.
+        # SRV has a DNS owner name distinct from the attached host.
         return policy_leaf(
             action="dns_name_update",
             resource_kind=resource_kind,
@@ -505,6 +397,8 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
 
     @staticmethod
     def _legacy_target_permission(user: User, hostname: str, ips: Sequence[str], *, require_ip: bool = True) -> bool:
+        if policy_enforcement_enabled():
+            return False
         return user.is_mreg_superuser_or_admin or NetGroupRegexPermission.find_perm(user.group_list, hostname, ips, require_ip).exists()
 
     def _has_create_target_permission(
@@ -518,6 +412,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
         resource_kind: str,
         resource_id: str,
         restriction_denied: bool,
+        assignment,
     ) -> bool:
         """Build and authorize the complete create stack in one call."""
         import mreg.api.v1.views as v1_views
@@ -526,7 +421,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
         host = data.get("host")
         standalone_name = str(data.get("name") or "")
         if isinstance(view, v1_views.CnameList):
-            name = self._stringify_attr_value(data["name"]).lower()
+            name = stringify_attribute(data["name"]).lower()
             node = self._target_policy_node(
                 hostname=name,
                 ips=(),
@@ -562,7 +457,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
                     ips=tuple(str(ip) for ip in ips),
                     action=action,
                     resource_kind=resource_kind,
-                    resource_id=self._stringify_attr_value(hostname),
+                    resource_id=stringify_attribute(hostname),
                 )
             ]
             if isinstance(view, v1_views.SrvList):
@@ -586,6 +481,18 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
                     old_ips,
                 )
 
+        if assignment:
+            nodes.append(assignment)
+        if isinstance(view, v1_views.HostList) and data.get("contacts"):
+            nodes.append(
+                self._target_policy_node(
+                    hostname=hostname,
+                    ips=ips,
+                    action="host_contacts_create",
+                    resource_kind="Host",
+                    resource_id=hostname,
+                )
+            )
         # HostList can also create a community mapping in the host transaction.
         # Use the resolved community, never a network supplied by the caller.
         if isinstance(view, v1_views.HostList) and (community := getattr(view, "requested_community", None)):
@@ -593,11 +500,11 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
                 policy_leaf(
                     action="host_community_mapping_create",
                     resource_kind="HostCommunityMapping",
-                    resource_id=f"{community.pk}/{host.pk}",
+                    resource_id=f"{community.pk}/{hostname}",
                     resource_attrs={"kind": "host_community_mapping", "network": str(community.network.network)},
                 )
             )
-        legacy = user.is_mreg_superuser or (not restriction_denied and target_legacy)
+        legacy = not policy_enforcement_enabled() and (user.is_mreg_superuser or (not restriction_denied and target_legacy))
         root = nodes[0] if len(nodes) == 1 else policy_all(*nodes)
         return authorize_policy_stack(
             legacy,
@@ -611,6 +518,8 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
         """Authorize create operations using CRUD parity actions and legacy rules."""
         user = User.from_request(request)
         data: dict[str, Any] = validated_serializer.validated_data  # type: ignore
+        if proposed_ip := getattr(view, "proposed_ip", None):
+            data = {**data, "ipaddress": proposed_ip}
         logger.debug(
             "create_permission_check",
             user=user.username,
@@ -622,29 +531,20 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
             view=view,
             validated_serializer=validated_serializer,
         )
-        action = self._policy_action_from_view(
+        action = policy_action_from_view(
             view=view,
             resource_kind=resource_kind,
             operation="create",
         )
-        resource_id = self._resource_id_from_view(
+        resource_id = resource_id_from_view(
+            kind=resource_kind,
             view=view,
             validated_serializer=validated_serializer,
             data=data,
         )
-        ip_value = data.get("ipaddress")
-
-        restriction_denied = self.deny_superuser_only_names(
-            data=data,
-            view=view,
-            request=request,
-        ) or bool(
-            ip_value
-            and self.deny_restricted_ipaddress(
-                ip=ip_value,
-                view=view,
-                request=request,
-            )
+        assignment, ip_denied = self._assignment(user, data.get("ipaddress"))
+        restriction_denied = ip_denied or (
+            not policy_enforcement_enabled() and self.deny_superuser_only_names(data=data, view=view, request=request)
         )
         if not policy_is_configured() and (restriction_denied or user.is_mreg_superuser_or_admin):
             return not restriction_denied
@@ -657,6 +557,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
             resource_kind=resource_kind,
             resource_id=resource_id,
             restriction_denied=restriction_denied,
+            assignment=assignment,
         )
 
     def has_destroy_permission(self, request, view, validated_serializer):
@@ -673,35 +574,28 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
         elif not isinstance(view, v1_views.HostDetail):
             standalone_target = True
 
-        if user.is_mreg_superuser and not policy_is_configured():
+        if not policy_is_configured() and user.is_mreg_superuser:
             return True
 
         resource_kind = self._required_resource_kind(view=view, obj=target_obj)
-        action = self._policy_action_from_view(
+        action = policy_action_from_view(
             view=view,
             resource_kind=resource_kind,
             operation="delete",
         )
-        resource_id = self._resource_id_from_view(view=view, obj=target_obj)
+        resource_id = resource_id_from_view(kind=resource_kind, view=view, obj=target_obj)
         if standalone_target:
             hostname = str(getattr(target_obj, "name", resource_id))
             ips = []
         else:
             hostname, ips = self._get_hostname_and_ips(host_obj)
-        restriction_denied = self.deny_superuser_only_names(
+        restriction_denied = not policy_enforcement_enabled() and self.deny_superuser_only_names(
             name=host_obj.name,
             view=view,
             request=request,
-        ) or bool(
-            hasattr(host_obj, "ipaddress")
-            and self.deny_restricted_ipaddress(
-                ip=host_obj.ipaddress,
-                view=view,
-                request=request,
-            )
         )
         target_legacy = not standalone_target and self._legacy_target_permission(user, hostname, ips)
-        legacy = user.is_mreg_superuser or (not restriction_denied and target_legacy)
+        legacy = not policy_enforcement_enabled() and (user.is_mreg_superuser or (not restriction_denied and target_legacy))
         return authorize_policy_stack(
             legacy,
             request=request,
@@ -732,13 +626,26 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
                 ips=tuple(str(ip) for ip in ips),
                 action=action,
                 resource_kind=resource_kind,
-                resource_id=self._stringify_attr_value(hostname),
-                policy_name=self._stringify_attr_value(getattr(target_obj, "name", None) or hostname),
+                resource_id=stringify_attribute(hostname),
+                policy_name=stringify_attribute(getattr(target_obj, "name", None) or hostname),
             )
         ]
         legacy = self._legacy_target_permission(user, hostname, ips)
+        if "contacts" in data:
+            old, new = set(target_obj.get_contact_emails()), set(data["contacts"])
+            for changed, operation in ((new - old, "create"), (old - new, "delete")):
+                if changed:
+                    nodes.append(
+                        self._target_policy_node(
+                            hostname=hostname,
+                            ips=ips,
+                            action=f"host_contacts_{operation}",
+                            resource_kind="Host",
+                            resource_id=hostname,
+                        )
+                    )
         if "name" in data:
-            new_name = self._stringify_attr_value(data["name"]).lower()
+            new_name = stringify_attribute(data["name"]).lower()
             nodes.insert(
                 0,
                 self._target_policy_node(
@@ -795,7 +702,19 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
                 )
             )
             legacy_values.append(self._legacy_target_permission(user, hostname, ips))
-        if data.get("name") and resource_kind in {"Cname", "Srv"}:
+        if data.get("name") and resource_kind == "Cname" and target_obj.name != data["name"].lower():
+            for alias in (target_obj.name, data["name"].lower()):
+                nodes.append(
+                    self._target_policy_node(
+                        hostname=alias,
+                        ips=(),
+                        action="cname_rename",
+                        resource_kind="Cname",
+                        resource_id=alias,
+                    )
+                )
+                legacy_values.append(self._legacy_target_permission(user, alias, (), require_ip=False))
+        if data.get("name") and resource_kind == "Srv":
             nodes.append(self._record_name_node(data["name"], resource_kind))
         return (nodes[0] if len(nodes) == 1 else policy_all(*nodes), all(legacy_values))
 
@@ -813,29 +732,22 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
             validated_serializer=validated_serializer,
             obj=target_obj,
         )
-        action = self._policy_action_from_view(
+        action = policy_action_from_view(
             view=view,
             resource_kind=resource_kind,
             operation="update",
         )
-        resource_id = self._resource_id_from_view(
+        resource_id = resource_id_from_view(
+            kind=resource_kind,
             view=view,
             validated_serializer=validated_serializer,
             obj=target_obj,
             data=data,
         )
 
-        restriction_denied = self.deny_superuser_only_names(
-            data=data,
-            view=view,
-            request=request,
-        ) or bool(
-            "ipaddress" in data
-            and self.deny_restricted_ipaddress(
-                ip=data["ipaddress"],
-                view=view,
-                request=request,
-            )
+        assignment, ip_denied = self._assignment(user, data.get("ipaddress"))
+        restriction_denied = ip_denied or (
+            not policy_enforcement_enabled() and self.deny_superuser_only_names(data=data, view=view, request=request)
         )
 
         if not policy_is_configured() and (restriction_denied or user.is_mreg_superuser_or_admin):
@@ -884,7 +796,11 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
             root = nodes[0] if len(nodes) == 1 else policy_all(*nodes)
             target_legacy = False
 
-        legacy = user.is_mreg_superuser or (not restriction_denied and (user.is_mreg_admin or target_legacy))
+        if assignment:
+            root = policy_all(root, assignment)
+        legacy = not policy_enforcement_enabled() and (
+            user.is_mreg_superuser or (not restriction_denied and (user.is_mreg_admin or target_legacy))
+        )
         return authorize_policy_stack(
             legacy,
             request=request,
@@ -906,25 +822,27 @@ class IsGrantedNetGroupRegexOrNetworkAdmin(IsGrantedNetGroupRegexPermission):
         if not DRFIsAuthenticated.has_permission(self, request, view):
             return False
         user = User.from_request(request)
-        legacy = request.method in SAFE_METHODS or user.is_mreg_superuser_or_admin or user.is_mreg_network_admin
+        legacy = request.method in SAFE_METHODS or (
+            not policy_enforcement_enabled() and (user.is_mreg_superuser_or_admin or user.is_mreg_network_admin)
+        )
         try:
             network = str(ipaddress.ip_network(view.kwargs["network"]))
         except KeyError, ValueError:
             raise exceptions.NotFound("Network not found.")
-        if not legacy:
+        if not legacy and not policy_enforcement_enabled():
             legacy = NetGroupRegexPermission.objects.filter(group__in=user.group_list, range=network).exists()
         if not policy_is_configured():
             return legacy
 
         # Host membership uses a Host serializer, but it changes a mapping.
         # Only the trusted network from the URL can authorize this operation.
-        resource_kind = self._resource_kind_from_view(view=view)
+        resource_kind = resource_kind_from_view(view=view)
         if resource_kind == "Host":
             resource_kind = "HostCommunityMapping"
-        action = self._policy_action_from_view(
+        action = policy_action_from_view(
             view=view,
             resource_kind=resource_kind,
-            operation=self._crud_operation_from_method(request.method),
+            operation=crud_operation_from_method(request.method),
         )
         resource_id = str(view.kwargs.get("cpk", network))
         if resource_kind == "HostCommunityMapping":
@@ -964,12 +882,16 @@ class HostContactsPermission(IsGrantedNetGroupRegexPermission):
             "POST": "host_contacts_create",
             "DELETE": "host_contacts_delete",
         }.get(request.method, "host_contacts_read")
-        restriction_denied = request.method not in SAFE_METHODS and self.deny_superuser_only_names(
-            name=hostname,
-            view=view,
-            request=request,
+        restriction_denied = (
+            not policy_enforcement_enabled()
+            and request.method not in SAFE_METHODS
+            and self.deny_superuser_only_names(
+                name=hostname,
+                view=view,
+                request=request,
+            )
         )
-        legacy = (
+        legacy = not policy_enforcement_enabled() and (
             request.method in SAFE_METHODS
             or user.is_mreg_superuser
             or (not restriction_denied and self._legacy_target_permission(user, hostname, ips))
@@ -1012,7 +934,7 @@ class BACnetPermission(IsGrantedNetGroupRegexPermission):
 
     def _authorize(self, request, view, host, bacnet_id):
         user = User.from_request(request)
-        legacy = request.method in SAFE_METHODS or user.is_mreg_superuser_or_admin
+        legacy = request.method in SAFE_METHODS or (not policy_enforcement_enabled() and user.is_mreg_superuser_or_admin)
         if legacy and not policy_is_configured():
             return True
         hostname, ips = self._get_hostname_and_ips(host)
@@ -1023,7 +945,7 @@ class BACnetPermission(IsGrantedNetGroupRegexPermission):
             root=self._target_policy_node(
                 hostname=hostname,
                 ips=ips,
-                action=self._crud_action("BACnetID", self._crud_operation_from_method(request.method)),
+                action=policy_action_from_view(view=view, resource_kind="BACnetID", operation=crud_operation_from_method(request.method)),
                 resource_kind="BACnetID",
                 resource_id=str(bacnet_id),
             ),
@@ -1045,7 +967,10 @@ class HostGroupPermission(IsAuthenticated):
             return True
         if user.is_mreg_superuser or user.is_mreg_hostgroup_admin:
             return True
-        return HostGroup.objects.filter(owners__name__in=user.group_list).exists()
+        granted = HostGroup.objects.filter(owners__name__in=user.group_list).exists()
+        if not granted:
+            record_skipped_decision(request)
+        return granted
 
     @staticmethod
     def _request_user_is_owner(hostgroup, request):
@@ -1087,7 +1012,7 @@ class HostGroupPermission(IsAuthenticated):
         user = User.from_request(request)
         requester_is_owner = self._request_user_is_owner(view.object, request)
         owner_mutation = getattr(view, "m2m_field", None) == "owners"
-        legacy = user.is_mreg_superuser or user.is_mreg_hostgroup_admin
+        legacy = not policy_enforcement_enabled() and (user.is_mreg_superuser or user.is_mreg_hostgroup_admin)
         if not owner_mutation:
             legacy = legacy or requester_is_owner
         return self._authorize_hostgroup(
@@ -1105,7 +1030,7 @@ class HostGroupPermission(IsAuthenticated):
         user = User.from_request(request)
         obj = validated_serializer.instance
         requester_is_owner = self._request_user_is_owner(obj, request)
-        legacy = user.is_mreg_superuser or user.is_mreg_hostgroup_admin
+        legacy = not policy_enforcement_enabled() and (user.is_mreg_superuser or user.is_mreg_hostgroup_admin)
         description_only = validated_serializer.validated_data.keys() == {"description"}
         legacy = legacy or (description_only and requester_is_owner)
         return self._authorize_hostgroup(
@@ -1120,7 +1045,7 @@ class HostGroupPermission(IsAuthenticated):
 
     def has_destroy_permission(self, request, view, validated_serializer):
         user = User.from_request(request)
-        legacy = user.is_mreg_superuser or user.is_mreg_hostgroup_admin
+        legacy = not policy_enforcement_enabled() and (user.is_mreg_superuser or user.is_mreg_hostgroup_admin)
         hostgroup = validated_serializer
         return self._authorize_hostgroup(
             legacy=legacy,

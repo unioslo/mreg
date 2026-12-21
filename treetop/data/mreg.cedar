@@ -54,14 +54,14 @@ when {
 
 @id("MREG.user_info_admin")
 permit (
-    principal in MREG::Group::"default-admin-group",
+    principal in MREG::Group::"role/adminuser",
     action == MREG::Action::"user_info_read",
     resource is MREG::Generic
 );
 
 @id("MREG.user_info_hostgroup_admin")
 permit (
-    principal in MREG::Group::"default-groupadmin-group",
+    principal in MREG::Group::"role/group_admin",
     action == MREG::Action::"user_info_read",
     resource is MREG::Generic
 );
@@ -69,7 +69,7 @@ permit (
 // Resources managed by the ordinary MREG administrator role.
 @id("MREG.admin_crud")
 permit (
-    principal in MREG::Group::"default-admin-group",
+    principal in MREG::Group::"role/adminuser",
     action in
         [MREG::Action::"host_create",
          MREG::Action::"host_update",
@@ -80,6 +80,7 @@ permit (
          MREG::Action::"ipaddress_update",
          MREG::Action::"ipaddress_delete",
          MREG::Action::"cname_create",
+         MREG::Action::"cname_rename",
          MREG::Action::"cname_update",
          MREG::Action::"cname_delete",
          MREG::Action::"hinfo_create",
@@ -128,7 +129,7 @@ permit (
 
 @id("MREG.network_admin_crud")
 permit (
-    principal in MREG::Group::"default-networkadmin-group",
+    principal in MREG::Group::"role/network_admin",
     action in
         [MREG::Action::"network_create",
          MREG::Action::"network_update",
@@ -158,7 +159,7 @@ permit (
 
 @id("MREG.hostgroup_admin_crud")
 permit (
-    principal in MREG::Group::"default-groupadmin-group",
+    principal in MREG::Group::"role/group_admin",
     action in
         [MREG::Action::"host_group_create",
          MREG::Action::"host_group_update",
@@ -191,7 +192,7 @@ when {
 
 @id("MREG.hostpolicy_admin_crud")
 permit (
-    principal in MREG::Group::"default-hostpolicyadmin-group",
+    principal in MREG::Group::"role/hostpolicy_admin",
     action in
         [MREG::Action::"host_policy_atom_create",
          MREG::Action::"host_policy_atom_update",
@@ -213,7 +214,7 @@ permit (
     resource
 )
 when {
-    (resource is MREG::Cname || resource is MREG::Srv) &&
+    resource is MREG::Srv &&
     resource has hostname && resource.hostname != ""
 };
 
@@ -231,6 +232,7 @@ forbid (
          MREG::Action::"ipaddress_delete",
          MREG::Action::"dns_name_update",
          MREG::Action::"cname_create",
+         MREG::Action::"cname_rename",
          MREG::Action::"cname_update",
          MREG::Action::"cname_delete",
          MREG::Action::"hinfo_create",
@@ -263,97 +265,67 @@ forbid (
 )
 when {
     resource has nameLabels &&
-    !(principal in MREG::Group::"default-super-group") &&
+    !(principal in MREG::Group::"role/superuser") &&
     ((resource.nameLabels.contains("dns_wildcard") &&
       (!resource.nameLabels.contains("dns_wildcard_valid_depth") ||
-       !(principal in MREG::Group::"default-dns-wildcard-group"))) ||
+       !(principal in MREG::Group::"role/dns_wildcard"))) ||
      (resource.nameLabels.contains("dns_underscore") &&
       !(resource is MREG::Srv) &&
-      !(principal in MREG::Group::"default-dns-underscore-group")))
+      !(principal in MREG::Group::"role/dns_underscore")))
 };
 
-@id("MREG.unprivileged_restricted_ip")
-forbid (
+// Existing addresses prove control. Only proposed assignments need this check.
+@id("MREG.ip_assignment")
+permit (
     principal,
-    action in
-        [MREG::Action::"host_create",
-         MREG::Action::"host_update",
-         MREG::Action::"ipaddress_create",
-         MREG::Action::"ipaddress_update",
-         MREG::Action::"ptr_override_create",
-         MREG::Action::"ptr_override_update"],
+    action == MREG::Action::"ip_assignment",
     resource
 )
 when {
-    resource has ip &&
-    (resource.ip.isInRange(ip("10.0.0.0/32")) ||
-     resource.ip.isInRange(ip("10.0.0.1/32")) ||
-     resource.ip.isInRange(ip("10.0.0.2/32")) ||
-     resource.ip.isInRange(ip("10.0.0.3/32")) ||
-     resource.ip.isInRange(ip("10.0.0.255/32")) ||
-     resource.ip.isInRange(ip("10.1.0.0/32")) ||
-     resource.ip.isInRange(ip("10.1.0.1/32")) ||
-     resource.ip.isInRange(ip("10.1.0.2/32")) ||
-     resource.ip.isInRange(ip("10.1.0.3/32")) ||
-     resource.ip.isInRange(ip("10.1.0.127/32")) ||
-     resource.ip.isInRange(ip("192.168.1.0/32")) ||
-     resource.ip.isInRange(ip("192.168.1.1/32")) ||
-     resource.ip.isInRange(ip("192.168.1.2/32")) ||
-     resource.ip.isInRange(ip("192.168.1.3/32")) ||
-     resource.ip.isInRange(ip("192.168.1.255/32")) ||
-     resource.ip.isInRange(ip("2001:db8::/128")) ||
-     resource.ip.isInRange(ip("2001:db8::1/128")) ||
-     resource.ip.isInRange(ip("2001:db8::2/128")) ||
-     resource.ip.isInRange(ip("2001:db8::3/128"))) &&
-    !(principal in MREG::Group::"default-super-group") &&
-    !(principal in MREG::Group::"default-networkadmin-group")
+    resource has reserved && resource has lastAddress &&
+    (principal in MREG::Group::"role/network_admin" ||
+     (!resource.reserved &&
+      (!resource.lastAddress || principal in MREG::Group::"role/adminuser")))
 };
 
-// Explicit membership actions retained for custom/admin endpoints.
 @id("MREG.admin_membership")
 permit (
-    principal in MREG::Group::"default-admin-group",
+    principal in MREG::Group::"role/adminuser",
     action == MREG::Action::"admin_access",
     resource
 );
 
 @id("MREG.network_admin_membership")
 permit (
-    principal in MREG::Group::"default-networkadmin-group",
-    action in
-        [MREG::Action::"network_admin_access",
-         MREG::Action::"ip_network_management",
-         MREG::Action::"ip_reserved_management",
-         MREG::Action::"ip_restricted_management",
-         MREG::Action::"ip_gw_management",
-         MREG::Action::"ip_broadcast_management"],
+    principal in MREG::Group::"role/network_admin",
+    action == MREG::Action::"network_admin_access",
     resource
 );
 
 @id("MREG.hostgroup_admin_membership")
 permit (
-    principal in MREG::Group::"default-groupadmin-group",
+    principal in MREG::Group::"role/group_admin",
     action == MREG::Action::"hostgroup_admin_access",
     resource
 );
 
 @id("MREG.hostpolicy_admin_membership")
 permit (
-    principal in MREG::Group::"default-hostpolicyadmin-group",
+    principal in MREG::Group::"role/hostpolicy_admin",
     action == MREG::Action::"hostpolicy_admin_access",
     resource
 );
 
 @id("MREG.dns_wildcard_admin_membership")
 permit (
-    principal in MREG::Group::"default-dns-wildcard-group",
+    principal in MREG::Group::"role/dns_wildcard",
     action == MREG::Action::"dns_wildcard_admin_access",
     resource
 );
 
 @id("MREG.dns_underscore_admin_membership")
 permit (
-    principal in MREG::Group::"default-dns-underscore-group",
+    principal in MREG::Group::"role/dns_underscore",
     action == MREG::Action::"dns_underscore_admin_access",
     resource
 );

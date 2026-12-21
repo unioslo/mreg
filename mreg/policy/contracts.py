@@ -63,12 +63,13 @@ ENDPOINT_ATTRIBUTES = tuple(
         ("ownerMutation", "Bool"),
         ("descriptionUpdate", "Bool"),
         ("network", "String"),
+        ("roleBinding", "String"),
+        ("reserved", "Bool"),
+        ("lastAddress", "Bool"),
     )
 )
 
-ENDPOINT_ATTRIBUTE_TYPES = {
-    attribute.name: attribute.cedar_type for attribute in ENDPOINT_ATTRIBUTES
-}
+ENDPOINT_ATTRIBUTE_TYPES = {attribute.name: attribute.cedar_type for attribute in ENDPOINT_ATTRIBUTES}
 
 
 RESOURCE_CONTRACTS = (
@@ -81,35 +82,38 @@ RESOURCE_CONTRACTS = (
         ENDPOINT_ATTRIBUTES,
         identifier_fields=("pk", "id", "ipaddress"),
     ),
-    *(ResourceContract(kind, CRUD_OPERATIONS, ENDPOINT_ATTRIBUTES) for kind in (
-        "Cname",
-        "Hinfo",
-        "Loc",
-        "Mx",
-        "Naptr",
-        "NameServer",
-        "PtrOverride",
-        "Sshfp",
-        "Srv",
-        "Txt",
-        "BACnetID",
-        "Community",
-        "HostCommunityMapping",
-        "Label",
-        "Network",
-        "NetworkPolicy",
-        "NetworkPolicyAttribute",
-        "NetworkPolicyAttributeValue",
-        "HostGroup",
-        "NetworkExcludedRange",
-        "ForwardZone",
-        "ForwardZoneDelegation",
-        "ReverseZone",
-        "ReverseZoneDelegation",
-        "HostPolicyAtom",
-        "HostPolicyRole",
-        "NetGroupRegexPermission",
-    )),
+    *(
+        ResourceContract(kind, CRUD_OPERATIONS, ENDPOINT_ATTRIBUTES)
+        for kind in (
+            "Cname",
+            "Hinfo",
+            "Loc",
+            "Mx",
+            "Naptr",
+            "NameServer",
+            "PtrOverride",
+            "Sshfp",
+            "Srv",
+            "Txt",
+            "BACnetID",
+            "Community",
+            "HostCommunityMapping",
+            "Label",
+            "Network",
+            "NetworkPolicy",
+            "NetworkPolicyAttribute",
+            "NetworkPolicyAttributeValue",
+            "HostGroup",
+            "NetworkExcludedRange",
+            "ForwardZone",
+            "ForwardZoneDelegation",
+            "ReverseZone",
+            "ReverseZoneDelegation",
+            "HostPolicyAtom",
+            "HostPolicyRole",
+            "NetGroupRegexPermission",
+        )
+    ),
 )
 
 
@@ -125,39 +129,23 @@ MEMBERSHIP_ACTIONS = {
     "hostpolicy_admin": "hostpolicy_admin_access",
 }
 
-CUSTOM_ACTIONS = frozenset(
-    {
-        *MEMBERSHIP_ACTIONS.values(),
-        "authenticated_access",
-        "create_label",
-        "delete_label",
-        "dns_name_update",
-        "edit_label",
-        "host_contacts_read",
-        "host_contacts_create",
-        "host_contacts_delete",
-        "hostgroup_membership_update",
-        "hostpolicy_role_atom_membership_update",
-        "hostpolicy_role_host_membership_update",
-        "ip_broadcast_management",
-        "ip_gw_management",
-        "ip_network_management",
-        "ip_reserved_management",
-        "ip_restricted_management",
-        "is_superuser",
-        "user_info_read",
-        "view_label",
-    }
-)
-
-POLICY_ACTIONS = tuple(
-    sorted(
-        {
-            *CUSTOM_ACTIONS,
-            *(action for contract in RESOURCE_CONTRACTS for action in contract.actions),
-        }
-    )
-)
+ACTION_RESOURCES = {
+    **{action: (contract.kind,) for contract in RESOURCE_CONTRACTS for action in contract.actions},
+    **{action: ("Generic",) for action in MEMBERSHIP_ACTIONS.values()},
+    "authenticated_access": ("Generic",),
+    "user_info_read": ("Generic",),
+    "is_superuser": ("Generic",),
+    "dns_name_update": ("Srv",),
+    "cname_rename": ("Cname",),
+    "ip_assignment": ("Ipaddress",),
+    "host_contacts_read": ("Host",),
+    "host_contacts_create": ("Host",),
+    "host_contacts_delete": ("Host",),
+    "hostgroup_membership_update": ("HostGroup",),
+    "hostpolicy_role_atom_membership_update": ("HostPolicyRole",),
+    "hostpolicy_role_host_membership_update": ("HostPolicyRole",),
+}
+POLICY_ACTIONS = tuple(sorted(ACTION_RESOURCES))
 
 
 def render_cedar_schema() -> str:
@@ -171,26 +159,14 @@ def render_cedar_schema() -> str:
     for contract in RESOURCE_CONTRACTS:
         if contract.attributes:
             lines.append(f"    entity {contract.kind} = {{")
-            lines.extend(
-                f"        {attribute.name}?: {attribute.cedar_type},"
-                for attribute in contract.attributes
-            )
+            lines.extend(f"        {attribute.name}?: {attribute.cedar_type}," for attribute in contract.attributes)
             lines.append("    };")
         else:
             lines.append(f"    entity {contract.kind};")
-    lines.extend(("", "    action"))
-    for index, action in enumerate(POLICY_ACTIONS):
-        suffix = "," if index < len(POLICY_ACTIONS) - 1 else ""
-        lines.append(f'        "{action}"{suffix}')
-    lines.extend(
-        (
-            "    appliesTo {",
-            "        principal: User,",
-            "        resource: [",
-        )
-    )
-    for index, contract in enumerate(RESOURCE_CONTRACTS):
-        suffix = "," if index < len(RESOURCE_CONTRACTS) - 1 else ""
-        lines.append(f"            {contract.kind}{suffix}")
-    lines.extend(("        ]", "    };", "}", ""))
+    for contract in RESOURCE_CONTRACTS:
+        actions = [action for action in POLICY_ACTIONS if contract.kind in ACTION_RESOURCES[action]]
+        if actions:
+            lines.extend(("", "    action", ",\n".join(f'        "{action}"' for action in actions)))
+            lines.append(f"    appliesTo {{ principal: User, resource: {contract.kind} }};")
+    lines.extend(("}", ""))
     return "\n".join(lines)

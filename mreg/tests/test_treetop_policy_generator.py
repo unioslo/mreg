@@ -57,8 +57,8 @@ class TreeTopPolicyGeneratorTests(TestCase):
             },
         ],
         "roles": [
-            {"name": "role1", "labels": ["Shared"]},
-            {"name": "role2", "labels": ["Missing"]},
+            {"id": 1, "name": "role1", "labels": ["Shared"]},
+            {"id": 2, "name": "role2", "labels": ["Missing"]},
         ],
     }
 
@@ -92,7 +92,7 @@ class TreeTopPolicyGeneratorTests(TestCase):
     def test_only_ip_membership_can_collapse_networks(self) -> None:
         networks = ("10.0.0.0/25", "10.0.0.128/25", "10.0.0.1/32", "2001:db8::/64")
         permissions = [generator.NetworkPermission(network, "team", ".*", ("Shared",)) for network in networks]
-        result = generator.generate_policy(permissions, [generator.HostPolicyRole("role", ("Shared",))])
+        result = generator.generate_policy(permissions, [generator.HostPolicyRole("role", ("Shared",), 1)])
         self.assertIn('resource.ip.isInRange(ip("10.0.0.0/24"))', result.cedar)
         exact_networks = result.cedar.split("resource has network &&", 1)[1].split(".contains(resource.network)", 1)[0]
         self.assertEqual(json.loads(exact_networks), sorted(networks))
@@ -114,9 +114,9 @@ class TreeTopPolicyGeneratorTests(TestCase):
     def test_each_matching_role_is_granted_once_even_with_multiple_shared_labels(self) -> None:
         permissions, _ = generator.parse_snapshot(self.snapshot())
         roles = [
-            generator.HostPolicyRole("both", ("Shared", "Unused")),
-            generator.HostPolicyRole("one", ("Unused",)),
-            generator.HostPolicyRole("neither", ("Other",)),
+            generator.HostPolicyRole("both", ("Shared", "Unused"), 2),
+            generator.HostPolicyRole("one", ("Unused",), 3),
+            generator.HostPolicyRole("neither", ("Other",), 4),
         ]
         result = generator.generate_policy(permissions, roles)
         report = json.loads(result.report)
@@ -136,6 +136,17 @@ class TreeTopPolicyGeneratorTests(TestCase):
         first = generator.generate_policy(permissions, roles)
         second = generator.generate_policy(tuple(reversed(permissions)), tuple(reversed(roles)))
         self.assertEqual(first, second)
+
+    def test_empty_snapshots_revoke_all_grants(self):
+        permissions, roles = generator.parse_snapshot(generator.serialize_snapshot([], []))
+        self.assertNotIn("permit", generator.generate_policy(permissions, roles).cedar)
+
+    def test_rejects_dialect_dependent_expressions(self):
+        for regex in (r"^test\b", r"\d+", "a{256}", "a{1}+", r"(?i)site", r"a(?=b)", r"(.)\1", "[a&&b]", "[[:digit:]]"):
+            payload = json.loads(self.snapshot())
+            payload["permissions"][0]["regex"] = regex
+            with self.subTest(regex=regex), self.assertRaisesRegex(generator.ConversionError, r"permissions\[0\]"):
+                generator.parse_snapshot(self.snapshot(payload))
 
     def test_rejects_malformed_snapshot(self) -> None:
         with self.assertRaisesRegex(generator.ConversionError, "valid JSON"):
@@ -158,39 +169,30 @@ class TreeTopPolicyGeneratorTests(TestCase):
 
         invalid_payloads = [
             ([], "snapshot must be a JSON object"),
-            ({"schema_version": 1, "permissions": None, "roles": []}, "permissions must be a JSON array"),
+            ({"schema_version": 2, "permissions": None, "roles": []}, "permissions must be a JSON array"),
             (
                 {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "permissions": [{"range": "10.0.0.0/24", "regex": ".*", "labels": []}],
-                    "roles": [{"name": "role1", "labels": []}],
+                    "roles": [{"id": 1, "name": "role1", "labels": []}],
                 },
                 "group must be a non-empty string",
             ),
             (
                 {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "permissions": [{"range": "10.0.0.0/24", "group": "group", "regex": "[", "labels": []}],
-                    "roles": [{"name": "role1", "labels": []}],
+                    "roles": [{"id": 1, "name": "role1", "labels": []}],
                 },
                 "Invalid permission regex",
             ),
             (
                 {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "permissions": [{"range": "10.0.0.0/24", "group": "group", "regex": ".*", "labels": [1]}],
-                    "roles": [{"name": "role1", "labels": []}],
+                    "roles": [{"id": 1, "name": "role1", "labels": []}],
                 },
                 "must contain only non-empty strings",
-            ),
-            ({"schema_version": 1, "permissions": [], "roles": []}, "permissions contains no data rows"),
-            (
-                {
-                    "schema_version": 1,
-                    "permissions": [{"range": "10.0.0.0/24", "group": "group", "regex": ".*", "labels": []}],
-                    "roles": [],
-                },
-                "roles contains no data rows",
             ),
         ]
         for invalid_payload, error in invalid_payloads:
@@ -207,7 +209,7 @@ class TreeTopPolicyGeneratorTests(TestCase):
                     "labels": [2, 1],
                 }
             ],
-            role_rows=[{"name": "role1", "labels": [1]}],
+            role_rows=[{"id": 1, "name": "role1", "labels": [1]}],
             label_rows=[{"id": 1, "name": "Shared"}, {"id": 2, "name": "Unused"}],
         )
 
@@ -225,7 +227,7 @@ class TreeTopPolicyGeneratorTests(TestCase):
                         "labels": [3],
                     }
                 ],
-                role_rows=[{"name": "role1", "labels": []}],
+                role_rows=[{"id": 1, "name": "role1", "labels": []}],
                 label_rows=[{"id": 1, "name": "Shared"}],
             )
 
@@ -240,9 +242,7 @@ class TreeTopPolicyGeneratorTests(TestCase):
 
         with self.assertRaisesRegex(generator.ConversionError, "integer label ids"):
             generator.snapshot_from_endpoint_rows(
-                permission_rows=[
-                    {"range": "10.0.0.0/24", "group": "group", "regex": ".*", "labels": ["Shared"]}
-                ],
+                permission_rows=[{"range": "10.0.0.0/24", "group": "group", "regex": ".*", "labels": ["Shared"]}],
                 role_rows=[],
                 label_rows=[{"id": 1, "name": "Shared"}],
             )

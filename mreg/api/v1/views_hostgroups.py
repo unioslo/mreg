@@ -102,11 +102,13 @@ class HostGroupDetail(LowerCaseLookupMixin, HostGroupPermissionsUpdateDestroy):
 
 
 class HostGroupM2MList(M2MList, HostGroupPermissionsListCreateAPIView, ABC):
+    policy_resource_kind = "HostGroup"
     lookup_field = 'name'
     cls = HostGroup
 
 
 class HostGroupM2MDetail(M2MDetail, HostGroupPermissionsUpdateDestroy, ABC):
+    policy_resource_kind = "HostGroup"
     cls = HostGroup
 
 

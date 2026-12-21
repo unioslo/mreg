@@ -115,7 +115,7 @@ source .env; .venv/bin/tox -e coverage
 2. Query the mismatch metric in Prometheus.
 
 ```promql
-mreg_policy_parity_results_total{result="mismatch"}
+mreg_policy_parity_results_total{result=~"legacy_deny_policy_allow|legacy_allow_policy_deny"}
 ```
 
 3. List mismatch events in the configured application log.
@@ -135,12 +135,15 @@ Set `MREG_POLICY_PARITY_LOG_DETAILS=True` temporarily in a suitably protected
 environment only when principal, group, resource ID, or attribute details are
 required for triage.
 
-5. Run the enforcement readiness gate against the production Prometheus:
+5. Set the approved `MREG_POLICY_REVISION` from the [preflight](policies.md)
+   and use the Prometheus job for the observed deployment. Only shadow checks
+   count. Inspect `result="skipped"` separately and exercise early denials
+   with the live integration tests. A new write allow blocks the gate.
 
 ```bash
 python manage.py check_policy_rollout \
   --prometheus-url https://prometheus.example.org \
-  --window 24h
+  --job mreg-staging --window 24h
 ```
 
 Do not enable enforcement until this command passes. Import

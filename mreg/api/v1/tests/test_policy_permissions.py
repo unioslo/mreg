@@ -14,13 +14,14 @@ from hostpolicy.models import HostPolicyRole
 from mreg.api.permissions import IsAuthenticatedWithPolicy, IsGrantedNetGroupRegexPermission, IsSuperOrAdminOrReadOnly
 from mreg.api.treetop import PolicyAll, PolicyAny
 from mreg.models.auth import User
-from mreg.models.base import Label
+from mreg.models.base import History, Label
 from mreg.models.host import BACnetID, Host, HostGroup, Ipaddress
 from mreg.models.network import NetGroupRegexPermission, Network
 from mreg.models.network_policy import Community, HostCommunityMapping
 from mreg.models.resource_records import Cname
 from mreg.models.zone import ForwardZone
 from mreg.policy.config import PolicyMode
+from mreg.policy.treetop_generator import role_binding
 
 
 class AddressRestrictionTests(SimpleTestCase):
@@ -57,7 +58,9 @@ class EndpointPermissionTests(APITestCase):
         response = self.client.post("/api/v1/hosts/", {"name": "NEW.example.org", "ipaddress": "192.0.2.11"})
         self.assertEqual(response.status_code, 403)
         authorize.assert_called_once()
-        check = authorize.call_args.kwargs["root"].check
+        creation, assignment = authorize.call_args.kwargs["root"].children
+        self.assertEqual(assignment.check.action, "ip_assignment")
+        check = creation.check
         self.assertEqual(check.action, "host_create")
         self.assertEqual(check.resource.kind, "Host")
         self.assertEqual(check.resource.attrs, {"hostname": "new.example.org", "ip": "192.0.2.11"})
@@ -76,7 +79,9 @@ class EndpointPermissionTests(APITestCase):
         authorize.assert_called_once()
         root = authorize.call_args.kwargs["root"]
         self.assertIsInstance(root, PolicyAll)
-        create, mapping = root.children
+        create, assignment, mapping = root.children
+        self.assertEqual(assignment.check.action, "ip_assignment")
+        self.assertEqual(mapping.check.resource.id, f"{community.pk}/new.example.org")
         self.assertEqual(create.check.action, "host_create")
         self.assertEqual(mapping.check.action, "host_community_mapping_create")
         self.assertEqual(mapping.check.resource.attrs["network"], "192.0.2.0/24")
@@ -91,6 +96,8 @@ class EndpointPermissionTests(APITestCase):
         authorize.assert_called_once()
         root = authorize.call_args.kwargs["root"]
         self.assertIsInstance(root, PolicyAll)
+        root, assignment = root.children
+        self.assertEqual(assignment.check.action, "ip_assignment")
         self.assertIsInstance(root.children[0], PolicyAny)
         self.assertEqual(root.children[1].check.resource.attrs, {"hostname": self.host.name, "ip": "198.51.100.1"})
         self.ip.refresh_from_db()
@@ -106,7 +113,6 @@ class EndpointPermissionTests(APITestCase):
 
     def test_policy_allow_overrides_legacy_denial_only_in_enforce(self):
         self.enterContext(patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"))
-        self.enterContext(patch("mreg.api.treetop.POLICY_PARITY_ENABLED", True))
         authorize = self.enterContext(patch("mreg.api.treetop._authorize_stack", return_value=(True, False)))
         payload = {"name": "new-label", "description": "A label"}
         for mode, expected in ((PolicyMode.SHADOW, 403), (PolicyMode.ENFORCE, 201)):
@@ -123,9 +129,11 @@ class EndpointPermissionTests(APITestCase):
         response = self.client.patch(f"/api/v1/cnames/{alias.name}", {"name": "new.example.org"})
         self.assertEqual(response.status_code, 403)
         authorize.assert_called_once()
-        target, proposed = authorize.call_args.kwargs["root"].children
+        target, current, proposed = authorize.call_args.kwargs["root"].children
+        self.assertEqual(current.check.resource.id, alias.name)
+        self.assertEqual(current.check.action, "cname_rename")
         self.assertEqual(target.check.resource.attrs, {"hostname": self.host.name, "ip": self.ip.ipaddress})
-        self.assertEqual(proposed.check.action, "dns_name_update")
+        self.assertEqual(proposed.check.action, "cname_rename")
         self.assertEqual(proposed.check.resource.attrs, {"hostname": "new.example.org"})
 
     def test_malformed_identifiers_return_validation_errors_before_authorization(self):
@@ -196,17 +204,19 @@ class EndpointPermissionTests(APITestCase):
 
     def test_shadow_preserves_early_permission_denials(self):
         self.enterContext(patch("mreg.api.treetop.POLICY_MODE", PolicyMode.SHADOW))
-        self.enterContext(patch("mreg.api.treetop.POLICY_PARITY_ENABLED", True))
         self.enterContext(patch("mreg.api.treetop.POLICY_BASE_URL", "http://policy"))
         authorize = self.enterContext(patch("mreg.api.treetop._authorize_stack", return_value=(True, False)))
+        metric = self.enterContext(patch("mreg.api.treetop._comparison"))
         for path in ("/hosts/", "/hostgroups/missing/owners/", "/bacnet/ids/"):
             with self.subTest(path=path):
                 response = self.client.post(f"/api/v1{path}", {}, format="json")
                 self.assertEqual(response.status_code, 403)
         authorize.assert_not_called()
+        self.assertEqual([call.args for call in metric.call_args_list], [("POST", "skipped")] * 3)
         response = self.client.post("/api/v1/labels/", "{", content_type="application/json")
         self.assertEqual(response.status_code, 403)
         authorize.assert_called_once()
+        metric.assert_called_with("POST", "legacy_deny_policy_allow")
 
     def test_unregistered_write_cannot_fall_back_to_authenticated_access(self):
         request = APIRequestFactory().post("/")
@@ -238,10 +248,119 @@ class EndpointPermissionTests(APITestCase):
             self.enterContext(patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE))
             with self.assertNumQueries(2):
                 self.assertTrue(IsSuperOrHostPolicyAdminOrReadOnly().has_permission(request, view))
-        self.assertTrue(authorize.call_args.args[0])
+        self.assertFalse(authorize.call_args.args[0])
         resource = authorize.call_args.kwargs["root"].children[0].check.resource
         self.assertEqual(resource.id, "web")
-        self.assertEqual(resource.attrs, {"hostname": self.host.name, "ip": self.ip.ipaddress})
+        self.assertEqual(
+            resource.attrs, {"hostname": self.host.name, "ip": self.ip.ipaddress, "roleBinding": role_binding(role.pk, ["label"])}
+        )
+
+    def test_host_events_wait_for_authorization_and_commit(self):
+        authorize = self.deny_in_policy()
+        payload = {"name": "new.example.org", "ipaddress": "192.0.2.11"}
+        with patch("mreg.signals.MQSender.send_event") as send, patch("mreg.api.v1.views.HostSerializer.save") as save:
+            for failure in (None, TimeoutError()):
+                authorize.side_effect = failure
+                with self.captureOnCommitCallbacks(execute=True):
+                    response = self.client.post("/api/v1/hosts/", payload)
+                    self.assertEqual(response.status_code, 403)
+            save.assert_not_called()
+            send.assert_not_called()
+            self.assertFalse(History.objects.filter(name=payload["name"]).exists())
+
+        authorize.side_effect = None
+        authorize.return_value = (True, False)
+        with patch("mreg.signals.MQSender.send_event") as send:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post("/api/v1/hosts/", {**payload, "contacts": ["bad"]}, format="json")
+                self.assertEqual(response.status_code, 400)
+            send.assert_not_called()
+            self.assertFalse(Host.objects.filter(name=payload["name"]).exists())
+            self.assertFalse(History.objects.filter(name=payload["name"]).exists())
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post("/api/v1/hosts/", payload)
+                self.assertEqual(response.status_code, 201)
+                send.assert_not_called()
+            self.assertEqual([call.args[0]["action"] for call in send.call_args_list], ["host_created", "add_ip_to_host"])
+
+    def test_excluded_range_cannot_move_or_spoof_parent(self):
+        first = Network.objects.create(network="192.0.2.0/24")
+        other = Network.objects.create(network="198.51.100.0/24")
+        path = f"/api/v1/networks/{first}/excluded_ranges/"
+        authorize = self.deny_in_policy()
+        authorize.return_value = (True, False)
+        conflict = {"network": other.pk, "start_ip": "198.51.100.10", "end_ip": "198.51.100.11"}
+        self.assertEqual(self.client.post(path, conflict).status_code, 400)
+        self.assertEqual(self.client.post(path, {"start_ip": "192.0.2.10", "end_ip": "192.0.2.11"}).status_code, 201)
+        item = first.excluded_ranges.get()
+        self.assertEqual(self.client.patch(path + str(item.pk), conflict).status_code, 400)
+        item.refresh_from_db()
+        self.assertEqual(item.network_id, first.pk)
+        for call in authorize.call_args_list:
+            self.assertEqual(call.kwargs["root"].check.resource.attrs["network"], str(first.network))
+        self.assertFalse(other.excluded_ranges.exists())
+
+    def test_inline_contact_create_is_part_of_host_authorization(self):
+        authorize = self.deny_in_policy()
+        payload = {"name": "new.example.org", "ipaddress": "192.0.2.13", "contacts": ["person@example.org"]}
+        response = self.client.post("/api/v1/hosts/", payload, format="json")
+        self.assertEqual(response.status_code, 403)
+        authorize.assert_called_once()
+        self.assertEqual(
+            [node.check.action for node in authorize.call_args.kwargs["root"].children],
+            ["host_create", "ip_assignment", "host_contacts_create"],
+        )
+        self.assertFalse(Host.objects.filter(name=payload["name"]).exists())
+
+    def test_inline_contacts_check_actual_additions_and_removals(self):
+        self.host.add_contacts(["old@example.org"])
+        authorize = self.deny_in_policy()
+        path = f"/api/v1/hosts/{self.host.name}"
+        for payload, actions in (
+            ({"contacts": []}, ["host_contacts_delete"]),
+            ({"contact": "new@example.org"}, ["host_contacts_create", "host_contacts_delete"]),
+            ({"contacts": ["old@example.org", "new@example.org"]}, ["host_contacts_create"]),
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.client.patch(path, payload, format="json").status_code, 403)
+                checks = authorize.call_args.kwargs["root"].children
+                self.assertEqual([node.check.action for node in checks], ["host_update", *actions])
+        authorize.return_value = (True, False)
+        self.assertEqual(self.client.patch(path, {"comment": "multipart"}).status_code, 204)
+        self.assertEqual(self.host.get_contact_emails(), ["old@example.org"])
+
+    def test_registered_reads_resolve_parent_and_unknown_reads_fail_closed(self):
+        authorize = self.deny_in_policy()
+        Network.objects.create(network="192.0.2.0/24")
+        for path, action, target in (
+            ("networks/ip/192.0.2.10", "network_read", "192.0.2.0/24"),
+            ("networks/192.0.2.0/24", "network_read", "192.0.2.0/24"),
+            ("hostpolicy/roles/web/hosts/", "host_policy_role_read", "web"),
+            ("hostgroups/core/hosts/", "host_group_read", "core"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get("/api/v1/" + path).status_code, 403)
+                check = authorize.call_args.kwargs["root"].check
+                self.assertEqual((check.action, check.resource.id), (action, target))
+        request = APIRequestFactory().get("/")
+        request.user = self.user
+        self.assertFalse(IsAuthenticatedWithPolicy().has_permission(request, SimpleNamespace(kwargs={})))
+        self.assertEqual(authorize.call_count, 4)
+
+    @override_settings(SUPERUSER_GROUP=None, ADMINUSER_GROUP=None)
+    def test_enforcement_skips_legacy_roles_and_grant_lookup(self):
+        authorize = self.deny_in_policy()
+        with patch.object(NetGroupRegexPermission, "find_perm", side_effect=AssertionError):
+            self.assertEqual(self.client.patch("/api/v1/hosts/target.example.org", {"comment": "new"}).status_code, 403)
+            self.assertEqual(self.client.post("/api/v1/labels/", {"name": "test"}).status_code, 403)
+        self.assertEqual(authorize.call_count, 2)
+
+    def test_network_deletion_preserves_frozen_cidr_grants(self):
+        net = Network.objects.create(network="10.0.0.0/24")
+        grant = NetGroupRegexPermission.objects.create(group="users", range=net.network, regex=".*")
+        self.deny_in_policy()
+        net.delete()
+        self.assertTrue(NetGroupRegexPermission.objects.filter(pk=grant.pk).exists())
 
     def test_target_lookup_only_needs_host_addresses(self):
         permission = IsGrantedNetGroupRegexPermission()

@@ -2,8 +2,10 @@ from collections.abc import Mapping
 
 from rest_framework.permissions import SAFE_METHODS
 
+from hostpolicy.models import HostPolicyRole
 from mreg.api.permissions import IsAuthenticated
-from mreg.api.treetop import authorize_policy_stack, policy_any, policy_is_configured, policy_leaf
+from mreg.policy.treetop_generator import role_binding
+from mreg.api.treetop import authorize_policy_stack, policy_any, policy_enforcement_enabled, policy_is_configured, policy_leaf
 from mreg.models.auth import User
 from mreg.models.host import Host
 from mreg.models.network import NetGroupRegexPermission
@@ -19,7 +21,7 @@ class IsSuperOrHostPolicyAdminOrReadOnly(IsAuthenticated):
         if request.method in SAFE_METHODS:
             return self.authorize_endpoint(legacy_decision=True, request=request, view=view)
 
-        legacy = User.from_request(request).is_mreg_superuser_or_hostpolicy_admin
+        legacy = not policy_enforcement_enabled() and User.from_request(request).is_mreg_superuser_or_hostpolicy_admin
         if legacy and not policy_is_configured():
             return True
         relation = getattr(view, "m2m_field", None)
@@ -44,7 +46,6 @@ class IsSuperOrHostPolicyAdminOrReadOnly(IsAuthenticated):
             request=request,
             view=view,
             data=self._policy_input(request, legacy),
-            fallback_action="hostpolicy_admin_access",
         )
 
     def _authorize_role_host_membership(self, *, request, view, legacy: bool) -> bool:
@@ -54,17 +55,21 @@ class IsSuperOrHostPolicyAdminOrReadOnly(IsAuthenticated):
             hostname = request.data.get("name")
         hostname = str(hostname or "").lower()
         ips = tuple(Host.objects.filter(name=hostname, ipaddresses__isnull=False).values_list("ipaddresses__ipaddress", flat=True))
-        if not legacy:
+        if not policy_enforcement_enabled() and not legacy:
             permissions = NetGroupRegexPermission.find_perm(request.user.group_list, hostname, ips)
             legacy = permissions.filter(labels__hostpolicyroles__name=role_name).exists()
         if not policy_is_configured():
             return legacy
+        roles = list(HostPolicyRole.objects.filter(name=role_name).values_list("pk", "labels__name"))
+        attrs = {"hostname": hostname}
+        if roles:
+            attrs["roleBinding"] = role_binding(roles[0][0], (label for _, label in roles if label is not None))
         leaves = tuple(
             policy_leaf(
                 action="hostpolicy_role_host_membership_update",
                 resource_kind="HostPolicyRole",
                 resource_id=role_name or "any",
-                resource_attrs={"hostname": hostname, **({"ip": str(ip)} if ip is not None else {})},
+                resource_attrs={**attrs, **({"ip": str(ip)} if ip is not None else {})},
             )
             for ip in ips or (None,)
         )

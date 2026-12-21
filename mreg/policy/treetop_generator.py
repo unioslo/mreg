@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SNAPSHOT = ROOT / "treetop/fixtures/policy-source.json"
 DEFAULT_OUTPUT_DIR = ROOT / "treetop/data"
-SNAPSHOT_SCHEMA_VERSION = 1
+SNAPSHOT_SCHEMA_VERSION = 2
 API_PAGE_SIZE = 1000
 
 LABEL_RESOURCE_KINDS = (
@@ -113,6 +113,7 @@ class NetworkPermission:
 class HostPolicyRole:
     name: str
     labels: tuple[str, ...]
+    id: int
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,30 @@ def _label_names(value: Any, context: str) -> tuple[str, ...]:
     return tuple(sorted(set(labels)))
 
 
+def validate_grant_regex(regex: str, context: str) -> None:
+    """Accept a common PostgreSQL ARE and Rust regex subset for DNS names."""
+    # Reject dialect-dependent escapes, flags, lookarounds, backreferences,
+    # POSIX/nested classes, set operations and non-ASCII collating elements.
+    token = re.compile(
+        r"\\[.\\^$*+?(){}\[\]|-]|\[(?:\^)?(?:[a-zA-Z0-9._*]|[a-zA-Z0-9]-[a-zA-Z0-9])+-?\]"
+        r"|\{[0-9]+(?:,[0-9]*)?\}|[a-zA-Z0-9._ ^$*+?()|-]"
+    )
+    offset = 0
+    while offset < len(regex):
+        match = token.match(regex, offset)
+        if not match or regex.startswith(("(?", "++", "*+", "?+", "***"), offset):
+            raise ConversionError(f"{context}.regex: Invalid permission regex {regex!r}, unsupported syntax at offset {offset}")
+        if regex[offset] == "{":
+            bounds = match.group()[1:-1].split(",")
+            if any(len(value) > 3 or int(value or "0") > 255 for value in bounds) or regex.startswith("+", match.end()):
+                raise ConversionError(f"{context}.regex has unsupported repetition at offset {offset}")
+        offset = match.end()
+    try:
+        re.compile(regex)
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise ConversionError(f"{context}: Invalid permission regex {regex!r}: {exc}") from exc
+
+
 def _permission(row: Mapping[str, Any], context: str) -> NetworkPermission:
     network_value = _string(row, "range", context)
     group = _string(row, "group", context)
@@ -156,10 +181,7 @@ def _permission(row: Mapping[str, Any], context: str) -> NetworkPermission:
         network = str(ipaddress.ip_network(network_value, strict=True))
     except ValueError as exc:
         raise ConversionError(f"Invalid permission range {network_value!r}: {exc}") from exc
-    try:
-        re.compile(regex)
-    except re.error as exc:
-        raise ConversionError(f"Invalid permission regex {regex!r}: {exc}") from exc
+    validate_grant_regex(regex, context)
     return NetworkPermission(
         network=network,
         group=group,
@@ -169,7 +191,10 @@ def _permission(row: Mapping[str, Any], context: str) -> NetworkPermission:
 
 
 def _role(row: Mapping[str, Any], context: str) -> HostPolicyRole:
+    if type(row.get("id")) is not int or row["id"] < 1:
+        raise ConversionError(f"{context}.id must be a positive integer")
     return HostPolicyRole(
+        id=row["id"],
         name=_string(row, "name", context),
         labels=_label_names(row.get("labels"), f"{context}.labels"),
     )
@@ -190,8 +215,6 @@ def parse_snapshot(text: str) -> tuple[tuple[NetworkPermission, ...], tuple[Host
         _permission(_object(row, f"snapshot.permissions[{index}]"), f"snapshot.permissions[{index}]")
         for index, row in enumerate(permission_rows)
     }
-    if not permissions:
-        raise ConversionError("snapshot.permissions contains no data rows")
 
     role_rows = _array(payload.get("roles"), "snapshot.roles")
     roles_by_name: dict[str, HostPolicyRole] = {}
@@ -201,8 +224,8 @@ def parse_snapshot(text: str) -> tuple[tuple[NetworkPermission, ...], tuple[Host
         if role.name in roles_by_name:
             raise ConversionError(f"Duplicate host-policy role {role.name!r}")
         roles_by_name[role.name] = role
-    if not roles_by_name:
-        raise ConversionError("snapshot.roles contains no data rows")
+    if len({role.id for role in roles_by_name.values()}) != len(roles_by_name):
+        raise ConversionError("Duplicate host-policy role id")
     return tuple(sorted(permissions)), tuple(sorted(roles_by_name.values()))
 
 
@@ -222,10 +245,7 @@ def serialize_snapshot(
             }
             for permission in sorted(set(permissions))
         ],
-        "roles": [
-            {"labels": list(role.labels), "name": role.name}
-            for role in sorted(set(roles))
-        ],
+        "roles": [{"id": role.id, "labels": list(role.labels), "name": role.name} for role in sorted(set(roles))],
     }
     return json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
 
@@ -413,13 +433,8 @@ def _quote(value: str) -> str:
 
 
 def _actions(actions: Sequence[str], indent: str = "        ") -> str:
-    values = [f'MREG::Action::{_quote(action)}' for action in actions]
+    values = [f"MREG::Action::{_quote(action)}" for action in actions]
     return "[" + (",\n" + indent).join(values) + "]"
-
-
-def _ranges(networks: Sequence[str], *, attribute: str = "ip") -> str:
-    checks = [f'resource.{attribute}.isInRange(ip({_quote(network)}))' for network in networks]
-    return "(" + (" ||\n     ").join(checks) + ")"
 
 
 def _network_values(networks: Sequence[str]) -> str:
@@ -428,12 +443,12 @@ def _network_values(networks: Sequence[str]) -> str:
     return f"[{values}].contains(resource.network)"
 
 
-def _permit_ip_rule(group: str, regex: str, networks: Sequence[str]) -> str:
+def _permit_ip_rule(group: str, regex: str, network: str) -> str:
     label = _stable_name("netgroup", regex)
-    policy_id = _stable_name("netgroup_ip", group, regex)
-    return f'''@id("MREG.generated.{policy_id}")
+    policy_id = _stable_name("netgroup_ip", group, regex, network)
+    return f"""@id("MREG.generated.{policy_id}")
 permit (
-    principal in MREG::Group::{_quote(group)},
+    principal in MREG::Group::{_quote("group/" + group)},
     action in
         {_actions(IP_SCOPED_ACTIONS)},
     resource
@@ -442,32 +457,32 @@ when {{
     resource has nameLabels &&
     resource.nameLabels.contains({_quote(label)}) &&
     resource has ip &&
-    {_ranges(networks)}
+    resource.ip.isInRange(ip({_quote(network)}))
 }};
-'''
+"""
 
 
 def _permit_hostname_rule(group: str, regex: str) -> str:
     label = _stable_name("netgroup", regex)
     policy_id = _stable_name("netgroup_hostname", group, regex)
-    return f'''@id("MREG.generated.{policy_id}")
+    return f"""@id("MREG.generated.{policy_id}")
 permit (
-    principal in MREG::Group::{_quote(group)},
-    action == MREG::Action::"cname_create",
+    principal in MREG::Group::{_quote("group/" + group)},
+    action in [MREG::Action::"cname_create", MREG::Action::"cname_rename"],
     resource is MREG::Cname
 )
 when {{
     resource has nameLabels &&
     resource.nameLabels.contains({_quote(label)})
 }};
-'''
+"""
 
 
 def _permit_network_rule(group: str, networks: Sequence[str]) -> str:
     policy_id = _stable_name("netgroup_network", group)
-    return f'''@id("MREG.generated.{policy_id}")
+    return f"""@id("MREG.generated.{policy_id}")
 permit (
-    principal in MREG::Group::{_quote(group)},
+    principal in MREG::Group::{_quote("group/" + group)},
     action in
         {_actions(NETWORK_SCOPED_ACTIONS)},
     resource
@@ -476,25 +491,33 @@ when {{
     resource has network &&
     {_network_values(networks)}
 }};
-'''
+"""
 
 
-def _permit_role_rule(group: str, regex: str, role_name: str, networks: Sequence[str]) -> str:
+def role_binding(role_id: int, labels: Iterable[str]) -> str:
+    """Bind a generated grant to one role instance and its reviewed labels."""
+    payload = json.dumps([role_id, sorted(set(labels))])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _permit_role_rule(group: str, regex: str, role: HostPolicyRole, network: str) -> str:
     label = _stable_name("netgroup", regex)
-    policy_id = _stable_name("hostpolicy_role", group, regex, role_name)
-    return f'''@id("MREG.generated.{policy_id}")
+    policy_id = _stable_name("hostpolicy_role", group, regex, role.name, network)
+    return f"""@id("MREG.generated.{policy_id}")
 permit (
-    principal in MREG::Group::{_quote(group)},
+    principal in MREG::Group::{_quote("group/" + group)},
     action == MREG::Action::"hostpolicy_role_host_membership_update",
-    resource == MREG::HostPolicyRole::{_quote(role_name)}
+    resource == MREG::HostPolicyRole::{_quote(role.name)}
 )
 when {{
+    resource has roleBinding &&
+    resource.roleBinding == {_quote(role_binding(role.id, role.labels))} &&
     resource has nameLabels &&
     resource.nameLabels.contains({_quote(label)}) &&
     resource has ip &&
-    {_ranges(networks)}
+    resource.ip.isInRange(ip({_quote(network)}))
 }};
-'''
+"""
 
 
 def _group_values(permissions: Iterable[NetworkPermission], *fields: str) -> dict[tuple[str, ...], set[str]]:
@@ -511,9 +534,7 @@ def _normalized_networks(networks: Iterable[str]) -> tuple[str, ...]:
     collapsed = [
         network
         for version in (4, 6)
-        for network in ipaddress.collapse_addresses(
-            network for network in parsed if network.version == version
-        )
+        for network in ipaddress.collapse_addresses(network for network in parsed if network.version == version)
     ]
     return tuple(str(network) for network in collapsed)
 
@@ -522,17 +543,13 @@ def generate_policy(permissions: Sequence[NetworkPermission], roles: Sequence[Ho
     permissions = tuple(sorted(set(permissions)))
     roles = tuple(sorted(set(roles)))
     regexes = sorted({permission.regex for permission in permissions})
-    patterns = [
-        {"name": _stable_name("netgroup", regex), "regex": regex}
-        for regex in regexes
-    ]
+    patterns = [{"name": _stable_name("netgroup", regex), "regex": regex} for regex in regexes]
     labels = [
         {
-            "kind": kind,
+            "target": {"resource_type": kind, "attribute": "nameLabels"},
             "field": "hostname",
-            "output": "nameLabels",
             "patterns": [
-                *(STATIC_NAME_PATTERNS if kind != "MREG::HostPolicyRole" else ()),
+                *STATIC_NAME_PATTERNS,
                 *patterns,
             ],
         }
@@ -546,15 +563,12 @@ def generate_policy(permissions: Sequence[NetworkPermission], roles: Sequence[Ho
 
     by_group_regex = _group_values(permissions, "group", "regex")
     for (group, regex), networks_set in sorted(by_group_regex.items()):
-        networks = _normalized_networks(networks_set)
-        rules.append(_permit_ip_rule(group, regex, networks))
+        # Keep Cedar expressions shallow regardless of the number of grants.
+        for network in _normalized_networks(networks_set):
+            rules.append(_permit_ip_rule(group, regex, network))
+            rule_ids.append(_stable_name("netgroup_ip", group, regex, network))
         rules.append(_permit_hostname_rule(group, regex))
-        rule_ids.extend(
-            (
-                _stable_name("netgroup_ip", group, regex),
-                _stable_name("netgroup_hostname", group, regex),
-            )
-        )
+        rule_ids.append(_stable_name("netgroup_hostname", group, regex))
 
     by_group = _group_values(permissions, "group")
     for (group,), networks_set in sorted(by_group.items()):
@@ -563,21 +577,24 @@ def generate_policy(permissions: Sequence[NetworkPermission], roles: Sequence[Ho
         rules.append(_permit_network_rule(group, sorted(networks_set)))
         rule_ids.append(_stable_name("netgroup_network", group))
 
-    roles_by_label: dict[str, set[str]] = {}
+    roles_by_label: dict[str, set[HostPolicyRole]] = {}
     for role in roles:
         for label in role.labels:
-            roles_by_label.setdefault(label, set()).add(role.name)
+            roles_by_label.setdefault(label, set()).add(role)
 
-    role_networks: dict[tuple[str, str, str], set[str]] = {}
+    role_networks: dict[tuple[str, str, HostPolicyRole], set[str]] = {}
     for permission in permissions:
         for label in permission.labels:
-            for role_name in roles_by_label.get(label, ()):
-                key = (permission.group, permission.regex, role_name)
+            for role in roles_by_label.get(label, ()):
+                key = (permission.group, permission.regex, role)
                 role_networks.setdefault(key, set()).add(permission.network)
 
-    for (group, regex, role_name), networks_set in sorted(role_networks.items()):
-        rules.append(_permit_role_rule(group, regex, role_name, _normalized_networks(networks_set)))
-        rule_ids.append(_stable_name("hostpolicy_role", group, regex, role_name))
+    role_count = 0
+    for (group, regex, role), networks_set in sorted(role_networks.items()):
+        for network in _normalized_networks(networks_set):
+            rules.append(_permit_role_rule(group, regex, role, network))
+            rule_ids.append(_stable_name("hostpolicy_role", group, regex, role.name, network))
+            role_count += 1
 
     permission_labels = {label for permission in permissions for label in permission.labels}
     role_labels = roles_by_label.keys()
@@ -586,7 +603,7 @@ def generate_policy(permissions: Sequence[NetworkPermission], roles: Sequence[Ho
         "role_rows": len(roles),
         "unique_regexes": len(regexes),
         "generated_rules": len(rule_ids),
-        "generated_role_rules": len(role_networks),
+        "generated_role_rules": role_count,
         "unused_permission_labels": sorted(permission_labels - role_labels),
         "unmatched_role_labels": sorted(role_labels - permission_labels),
         "derived_labels": {regex: _stable_name("netgroup", regex) for regex in regexes},
@@ -644,9 +661,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     outputs = _outputs(args.output_dir, generated)
     if args.check:
         stale = [path for path, content in outputs.items() if not path.exists() or path.read_text() != content]
-        if fetched_snapshot is not None and (
-            not args.snapshot.exists() or args.snapshot.read_text() != fetched_snapshot
-        ):
+        if fetched_snapshot is not None and (not args.snapshot.exists() or args.snapshot.read_text() != fetched_snapshot):
             stale.append(args.snapshot)
         if stale:
             print("Generated TreeTop policy is stale: " + ", ".join(str(path) for path in stale), file=sys.stderr)

@@ -32,7 +32,8 @@ uses monotonic clocks.
 | --- | --- | --- | --- |
 | `mreg_policy_decisions_total` | Counter | `decision` | Composite TreeTop result: `allow`, `deny`, or `error` |
 | `mreg_policy_legacy_decisions_total` | Counter | `decision` | Composite legacy result used for comparison |
-| `mreg_policy_parity_results_total` | Counter | `result` | Endpoint comparison: `match`, `mismatch`, or `error` |
+| `mreg_policy_parity_results_total` | Counter | `revision`, `operation`, `result` | Shadow reads and writes grouped by `match`, `legacy_deny_policy_allow`, `legacy_allow_policy_deny`, `error`, or `skipped` |
+| `mreg_policy_oversize_total` | Counter | none | Decisions exceeding the configured batch size |
 | `mreg_policy_authorize_calls_total` | Counter | `status` | Synchronous authorize calls: `success` or `exception` |
 | `mreg_policy_authorize_duration_seconds` | Histogram | `status` | Synchronous authorize latency |
 | `mreg_policy_failures_total` | Counter | `stage` | Integration failures, currently the `authorize` stage |
@@ -58,7 +59,13 @@ The two design metrics are:
 
 - Dashboard: `monitoring/grafana/treetop-parity.json`
 - Rules: `monitoring/treetop-alerts.yml`
-- Gate: `python manage.py check_policy_rollout --prometheus-url URL`
+- Gate: `python manage.py check_policy_rollout --job mreg-staging --prometheus-url URL`
+
+Use one Gunicorn worker per scrape target and a distinct Prometheus job per
+deployment. Set `MREG_POLICY_REVISION` before observation. The configured pin
+bounds the revision label to one value per deployment. Requests served by a
+different policy or label set count as errors. Skips are reported separately.
+The gate requires write observations and rejects any new write allow.
 
 The default gate requires at least 10,000 endpoint comparisons, no more than
 0.1% mismatches, and no more than 0.1% errors over the selected window. The
@@ -69,9 +76,9 @@ Useful PromQL:
 
 ```promql
 # Policy mismatch rate
-sum(increase(mreg_policy_parity_results_total{result="mismatch"}[30m]))
+sum by (job, revision) (increase(mreg_policy_parity_results_total{result=~"legacy_deny_policy_allow|legacy_allow_policy_deny"}[30m]))
 /
-clamp_min(sum(increase(mreg_policy_parity_results_total{result=~"match|mismatch"}[30m])), 1)
+clamp_min(sum by (job, revision) (increase(mreg_policy_parity_results_total{result=~"match|legacy_deny_policy_allow|legacy_allow_policy_deny"}[30m])), 1)
 
 # p95 synchronous TreeTop latency
 histogram_quantile(

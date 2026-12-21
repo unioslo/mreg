@@ -4,22 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol, TypeVar
+from typing import Any
 
 from mreg.policy.contracts import RESOURCE_CONTRACT_BY_KIND, ResourceContract, snake_case
 
 
-SourceT = TypeVar("SourceT")
+def policy_read(target):
+    """Register the target resolver on the DRF class created by @api_view."""
 
+    def decorate(endpoint):
+        endpoint.cls.policy_read_target = target
+        return endpoint
 
-class ResourceAdapter(Protocol[SourceT]):
-    """Contract implemented by policy resource adapters."""
-
-    contract: ResourceContract
-
-    def identifier(self, *sources: SourceT | Mapping[str, Any] | None, default: str = "any") -> str: ...
-
-    def attributes(self, data: Mapping[str, Any] | None) -> dict[str, str]: ...
+    return decorate
 
 
 def stringify_attribute(value: Any) -> str:
@@ -54,31 +51,7 @@ class ModelResourceAdapter:
         return attrs
 
 
-@dataclass(frozen=True, slots=True)
-class HostResourceAdapter(ModelResourceAdapter):
-    """Host adapter, named explicitly because host policy attributes are typed."""
-
-
-@dataclass(frozen=True, slots=True)
-class IpaddressResourceAdapter(ModelResourceAdapter):
-    """IP-address adapter with its IP-oriented identifier precedence."""
-
-
-def _build_registry() -> dict[str, ModelResourceAdapter]:
-    registry: dict[str, ModelResourceAdapter] = {}
-    for kind, contract in RESOURCE_CONTRACT_BY_KIND.items():
-        adapter_type: type[ModelResourceAdapter]
-        if kind == "Host":
-            adapter_type = HostResourceAdapter
-        elif kind == "Ipaddress":
-            adapter_type = IpaddressResourceAdapter
-        else:
-            adapter_type = ModelResourceAdapter
-        registry[kind] = adapter_type(contract)
-    return registry
-
-
-RESOURCE_ADAPTERS = _build_registry()
+RESOURCE_ADAPTERS = {kind: ModelResourceAdapter(contract) for kind, contract in RESOURCE_CONTRACT_BY_KIND.items()}
 
 
 def adapter_for_kind(kind: str) -> ModelResourceAdapter:
