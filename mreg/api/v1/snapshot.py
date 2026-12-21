@@ -10,15 +10,15 @@ import io
 import json
 import heapq
 import math
+import re
 import tarfile
 import tempfile
 from collections import defaultdict
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
-from string import hexdigits
 from time import monotonic
 from typing import Any, BinaryIO, Iterable, Iterator
 
@@ -26,7 +26,7 @@ import structlog
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 from django.db.models import Count, Prefetch
-from django.http import FileResponse
+from django.http import FileResponse, StreamingHttpResponse
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, OpenApiTypes, extend_schema
 from rest_framework.exceptions import PermissionDenied, Throttled
 from rest_framework.renderers import JSONRenderer
@@ -137,9 +137,17 @@ class SnapshotRateThrottle(SimpleRateThrottle):
         return True
 
 
+def _discard_lock_session() -> None:
+    # Django's close() returns pooled connections to the pool. Terminate the
+    # PostgreSQL session first so a session-level lock cannot outlive this request.
+    if connection.connection is not None:
+        connection.connection.close()
+    connection.close()
+
+
 @contextmanager
 def snapshot_generation_lock() -> Iterator[None]:
-    """Allow one snapshot artifact to be generated per PostgreSQL cluster."""
+    """Allow one snapshot artifact to be generated per PostgreSQL database."""
     if connection.vendor != "postgresql":
         raise SnapshotUnavailable("A consistent PostgreSQL snapshot cannot be obtained")
     try:
@@ -147,6 +155,7 @@ def snapshot_generation_lock() -> Iterator[None]:
             cursor.execute("SELECT pg_try_advisory_lock(%s)", [SNAPSHOT_ADVISORY_LOCK_ID])
             acquired = cursor.fetchone()[0]
     except DatabaseError as error:
+        _discard_lock_session()
         raise SnapshotUnavailable("The snapshot generation lock could not be acquired") from error
     if not acquired:
         raise SnapshotBusy("Another snapshot is already being generated")
@@ -157,8 +166,7 @@ def snapshot_generation_lock() -> Iterator[None]:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_unlock(%s)", [SNAPSHOT_ADVISORY_LOCK_ID])
         except DatabaseError:
-            # Closing a broken session also releases its advisory locks.
-            connection.close()
+            _discard_lock_session()
             log.exception("snapshot_lock_release_failed")
 
 
@@ -181,34 +189,37 @@ def _without_none(data: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in data.items() if value is not None}
 
 
+_MAC = re.compile(r"(?:[0-9a-fA-F]{2}[:.-]?){5}[0-9a-fA-F]{2}")
+_MAC_SEPARATORS = str.maketrans("", "", ":.-")
+
+
 def _normalized_mac(value: str) -> str | None:
     if not value:
         return None
-    normalized = value.lower()
-    if any(character not in hexdigits and character not in ":.-" for character in normalized):
+    # Match the same octet boundaries as validate_normalizeable_mac_address.
+    # Stripping arbitrary separators first would silently repair damaged rows.
+    if not _MAC.fullmatch(value):
         raise SnapshotError(f"Invalid MAC address {value!r}")
-    compact = "".join(character for character in normalized if character in hexdigits)
-    if len(compact) != 12:
-        raise SnapshotError(f"Invalid MAC address {value!r}")
+    compact = value.translate(_MAC_SEPARATORS).lower()
     return ":".join(compact[index : index + 2] for index in range(0, 12, 2))
 
 
 class NetworkIndex:
-    """Small longest-prefix-match index for legacy IP rows."""
+    """Look up the longest matching prefix without rebuilding CIDRs per address."""
 
     def __init__(self) -> None:
-        self.by_family: dict[int, dict[int, dict[str, tuple[int, str]]]] = {4: {}, 6: {}}
-        for pk, value in Network.objects.order_by("pk").values_list("pk", "network"):
-            network = ipaddress.ip_network(str(value))
-            self.by_family[network.version].setdefault(network.prefixlen, {})[str(network)] = (pk, str(network))
+        by_family: dict[int, dict[int, dict[int, int]]] = {4: {}, 6: {}}
+        for pk, network in Network.objects.values_list("pk", "network").order_by().iterator():
+            by_mask = by_family[network.version]
+            by_mask.setdefault(int(network.netmask), {})[int(network.network_address)] = pk
+        self.prefixes = {version: sorted(by_mask.items(), reverse=True) for version, by_mask in by_family.items()}
 
-    def match(self, value: str) -> tuple[int, str] | None:
+    def match(self, value: str) -> int | None:
         address = ipaddress.ip_address(value)
-        by_prefix = self.by_family[address.version]
-        for prefix in sorted(by_prefix, reverse=True):
-            candidate = str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
-            if candidate in by_prefix[prefix]:
-                return by_prefix[prefix][candidate]
+        number = int(address)
+        for mask, networks in self.prefixes[address.version]:
+            if (network_id := networks.get(number & mask)) is not None:
+                return network_id
         return None
 
 
@@ -292,12 +303,10 @@ def _network_zone_items(chunk_size: int) -> Iterator[dict[str, Any]]:
     yield from _delegation_items(ReverseZoneDelegation, "reverse_zone_delegation", "reverse_zone", chunk_size)
 
 
-def _community_items(chunk_size: int, *, deferred: bool = False) -> Iterator[dict[str, Any]]:
-    communities = Community.objects.select_related("network").order_by("pk")
+def _community_items(chunk_size: int) -> Iterator[dict[str, Any]]:
+    communities = Community.objects.select_related("network").only("name", "description", "network__policy_id").order_by("pk")
     for obj in communities.iterator(chunk_size=chunk_size):
         reasons = ["community_network_without_policy"] if obj.network.policy_id is None else []
-        if bool(reasons) != deferred:
-            continue
         item = _item(
             _ref("community", obj.pk),
             "community",
@@ -310,7 +319,7 @@ def _community_items(chunk_size: int, *, deferred: bool = False) -> Iterator[dic
                 }
             ),
         )
-        yield _deferred_item(item, reasons) if deferred else item
+        yield _deferred_item(item, reasons) if reasons else item
 
 
 def _zone_items(model, kind: str, chunk_size: int) -> Iterator[dict[str, Any]]:
@@ -348,13 +357,8 @@ def _delegation_items(model, kind: str, zone_kind: str, chunk_size: int) -> Iter
         )
 
 
-def _wildcard_ids() -> set[int]:
-    return set(Host.objects.filter(name__contains="*").values_list("pk", flat=True))
-
-
-def _host_items(wildcards: set[int], chunk_size: int, *, deferred: bool = False) -> Iterator[dict[str, Any]]:
-    queryset = Host.objects.filter(pk__in=wildcards) if deferred else Host.objects.exclude(pk__in=wildcards)
-    queryset = queryset.order_by("pk")
+def _host_items(wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
+    queryset = Host.objects.order_by("pk")
     for obj in queryset.iterator(chunk_size=chunk_size):
         item = _item(
             _ref("host", obj.pk),
@@ -368,48 +372,24 @@ def _host_items(wildcards: set[int], chunk_size: int, *, deferred: bool = False)
                 }
             ),
         )
-        yield _deferred_item(item, ["wildcard_host_not_supported_by_import_contract"]) if deferred else item
+        if "*" in obj.name:
+            wildcards.add(obj.pk)
+            _deferred_item(item, ["wildcard_host_not_supported_by_import_contract"])
+        yield item
 
 
 def _ip_rows(chunk_size: int):
-    return Ipaddress.objects.order_by("host_id", "pk").iterator(chunk_size=chunk_size)
-
-
-def _attachment_items(index: NetworkIndex, wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
-    seen_for_host: set[str] = set()
-    current_host = None
-    for obj in _ip_rows(chunk_size):
-        if obj.host_id in wildcards:
-            continue
-        if current_host != obj.host_id:
-            current_host = obj.host_id
-            seen_for_host.clear()
-        match = index.match(obj.ipaddress)
-        if match is None:
-            # Preserve the original assignment in deferred-items rather than
-            # inventing an attachment to a network that does not exist.
-            continue
-        network_id, network = match
-        try:
-            mac = _normalized_mac(obj.macaddress)
-        except SnapshotError:
-            # Keep the source assignment deferred rather than losing its MAC.
-            continue
-        reference = _attachment_ref(obj.host_id, network_id, mac)
-        if reference in seen_for_host:
-            continue
-        seen_for_host.add(reference)
-        yield _item(
-            reference,
-            "host_attachment",
-            _without_none(
-                {
-                    "host_name_ref": _ref("host", obj.host_id),
-                    "network_ref": _ref("network", network_id),
-                    "mac_address": mac,
-                }
-            ),
-        )
+    mappings = (
+        HostCommunityMapping.objects.select_related("community__network")
+        .only("ipaddress_id", "host_id", "community__network__policy_id")
+        .order_by("pk")
+    )
+    return (
+        Ipaddress.objects.only("host_id", "ipaddress", "macaddress")
+        .prefetch_related(Prefetch("hostcommunitymapping_set", queryset=mappings, to_attr="snapshot_mappings"))
+        .order_by("host_id", "pk")
+        .iterator(chunk_size=chunk_size)
+    )
 
 
 def _shared_ip_addresses(wildcards: set[int]) -> set[str]:
@@ -422,7 +402,7 @@ def _shared_ip_addresses(wildcards: set[int]) -> set[str]:
     )
 
 
-def _ip_deferred_reasons(address: str, match: tuple[int, str] | None, shared: set[str]) -> list[str]:
+def _ip_deferred_reasons(address: str, match: int | None, shared: set[str]) -> list[str]:
     reasons = []
     if address in shared:
         reasons.append("ip_address_shared_by_multiple_hosts")
@@ -436,32 +416,58 @@ def _deferred_item(item: dict[str, Any], reasons: list[str]) -> dict[str, Any]:
     return item
 
 
-def _ip_translation(obj, index: NetworkIndex, wildcards: set[int], shared: set[str]) -> tuple[str | None, str | None, list[str]]:
-    match = index.match(obj.ipaddress)
-    reasons = _ip_deferred_reasons(obj.ipaddress, match, shared)
-    if obj.host_id in wildcards:
-        reasons.append("wildcard_host_not_supported_by_import_contract")
-    try:
-        mac = _normalized_mac(obj.macaddress)
-    except SnapshotError:
-        return None, obj.macaddress, [*reasons, "invalid_mac_address"]
-    attachment = _attachment_ref(obj.host_id, match[0], mac) if match and obj.host_id not in wildcards else None
-    return attachment, mac, reasons
+def _ip_items(index: NetworkIndex, wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
+    """Emit attachments before their first use and keep just one host's assignments.
 
-
-def _ip_items(index: NetworkIndex, wildcards: set[int], chunk_size: int, *, deferred: bool = False) -> Iterator[dict[str, Any]]:
+    All sections share the same address classification, including PTR overrides
+    and community memberships. A host can span several iterator batches.
+    """
     shared = _shared_ip_addresses(wildcards)
-    for obj in _ip_rows(chunk_size):
-        attachment, mac, reasons = _ip_translation(obj, index, wildcards, shared)
-        if bool(reasons) != deferred:
-            continue
-        attributes = {"address": obj.ipaddress}
-        if attachment is not None:
-            attributes["attachment_id_ref"] = attachment
-        if deferred:
-            attributes.update(_without_none({"host_name_ref": _ref("host", obj.host_id), "mac_address": mac}))
-        item = _item(_ref("ip_address", obj.pk), "ip_address", attributes)
-        yield _deferred_item(item, reasons) if deferred else item
+    invalid_mac_addresses = set()
+    for host_id, host_ips in groupby(_ip_rows(chunk_size), key=lambda ip: ip.host_id):
+        attachments: dict[str, _AttachmentMemberships] = {}
+        for ip in host_ips:
+            network_id = index.match(ip.ipaddress)
+            reasons = _ip_deferred_reasons(ip.ipaddress, network_id, shared)
+            if host_id in wildcards:
+                reasons.append("wildcard_host_not_supported_by_import_contract")
+            attachment = None
+            try:
+                mac = _normalized_mac(ip.macaddress)
+            except SnapshotError:
+                mac = ip.macaddress
+                reasons.append("invalid_mac_address")
+                if host_id not in wildcards:
+                    invalid_mac_addresses.add(ip.ipaddress)
+            else:
+                if network_id is not None and host_id not in wildcards:
+                    attachment = _attachment_ref(host_id, network_id, mac)
+                    if attachment not in attachments:
+                        yield _item(
+                            attachment,
+                            "host_attachment",
+                            _without_none(
+                                {
+                                    "host_name_ref": _ref("host", host_id),
+                                    "network_ref": _ref("network", network_id),
+                                    "mac_address": mac,
+                                }
+                            ),
+                        )
+            ref = _ref("ip_address", ip.pk)
+            attributes = _without_none({"address": ip.ipaddress, "attachment_id_ref": attachment})
+            if reasons:
+                attributes.update(_without_none({"host_name_ref": _ref("host", host_id), "mac_address": mac}))
+            item = _item(ref, "ip_address", attributes)
+            yield _deferred_item(item, reasons) if reasons else item
+            # Untranslatable IPs each keep their own original membership edges.
+            key = attachment or ref
+            if key not in attachments:
+                attachments[key] = _AttachmentMemberships(attachment)
+            attachments[key].add(ip, network_id, reasons)
+        for memberships in attachments.values():
+            yield from memberships.items()
+    yield from _ptr_override_items(index, wildcards, shared, invalid_mac_addresses, chunk_size)
 
 
 def _record_attributes(
@@ -586,12 +592,7 @@ def _wildcard_address_record_items(wildcards: set[int], chunk_size: int) -> Iter
         )
 
 
-def _host_dns_record_items(
-    wildcards: set[int],
-    chunk_size: int,
-    *,
-    deferred: bool,
-) -> Iterator[dict[str, Any]]:
+def _host_dns_record_items(wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
     for model, type_name, data_factory, ttl_factory in _HOST_RECORD_SPECIFICATIONS:
         queryset = model.objects.select_related("host").order_by("pk")
         for obj in queryset.iterator(chunk_size=chunk_size):
@@ -614,8 +615,6 @@ def _host_dns_record_items(
                     raise
                 data = {"raw_loc": obj.loc}
                 reasons.append("untranslatable_loc_value")
-            if bool(reasons) != deferred:
-                continue
             item = _item(
                 _ref(f"record_{model._meta.model_name}", obj.pk),
                 "record",
@@ -628,7 +627,7 @@ def _host_dns_record_items(
                     anchor_ref=anchor_ref,
                 ),
             )
-            if deferred:
+            if reasons:
                 _deferred_item(item, reasons)
                 # Keep the original single-reason field for existing consumers.
                 item["deferred"]["reason"] = reasons[0]
@@ -661,23 +660,13 @@ def _standalone_dns_record_items(chunk_size: int) -> Iterator[dict[str, Any]]:
 
 def _dns_record_items(wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
     yield from _wildcard_address_record_items(wildcards, chunk_size)
-    yield from _host_dns_record_items(wildcards, chunk_size, deferred=False)
+    yield from _host_dns_record_items(wildcards, chunk_size)
     yield from _standalone_dns_record_items(chunk_size)
 
 
-def _deferred_dns_record_items(wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
-    yield from _host_dns_record_items(wildcards, chunk_size, deferred=True)
-
-
-def _ptr_override_items(index: NetworkIndex, wildcards: set[int], chunk_size: int, *, deferred: bool = False) -> Iterator[dict[str, Any]]:
-    shared = _shared_ip_addresses(wildcards)
-    invalid_mac_addresses = set()
-    assignments = Ipaddress.objects.exclude(host_id__in=wildcards).exclude(macaddress="").order_by("pk")
-    for address, mac in assignments.values_list("ipaddress", "macaddress").iterator(chunk_size=chunk_size):
-        try:
-            _normalized_mac(mac)
-        except SnapshotError:
-            invalid_mac_addresses.add(address)
+def _ptr_override_items(
+    index: NetworkIndex, wildcards: set[int], shared: set[str], invalid_mac_addresses: set[str], chunk_size: int
+) -> Iterator[dict[str, Any]]:
     ptrs = PtrOverride.objects.order_by("pk")
     for obj in ptrs.iterator(chunk_size=chunk_size):
         reasons = _ip_deferred_reasons(obj.ipaddress, index.match(obj.ipaddress), shared)
@@ -685,117 +674,96 @@ def _ptr_override_items(index: NetworkIndex, wildcards: set[int], chunk_size: in
             reasons.append("ip_assignment_has_invalid_mac_address")
         if obj.host_id in wildcards:
             reasons.append("wildcard_ptr_target")
-        if bool(reasons) != deferred:
-            continue
         item = _item(
             _ref("ptr_override", obj.pk),
             "ptr_override",
             {"host_name_ref": _ref("host", obj.host_id), "address": obj.ipaddress},
         )
-        yield _deferred_item(item, reasons) if deferred else item
+        yield _deferred_item(item, reasons) if reasons else item
 
 
-def _relationship_items(index: NetworkIndex, wildcards: set[int], chunk_size: int, *, deferred: bool = False) -> Iterator[dict[str, Any]]:
-    yield from _ptr_override_items(index, wildcards, chunk_size, deferred=deferred)
+def _relationship_items(wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
     for obj in BACnetID.objects.order_by("pk").iterator(chunk_size=chunk_size):
-        if (obj.host_id in wildcards) != deferred:
-            continue
         item = _item(
             _ref("bacnet_id", obj.pk),
             "bacnet_id",
             {"bacnet_id": obj.pk, "host_name_ref": _ref("host", obj.host_id)},
         )
-        yield _deferred_item(item, ["wildcard_host_not_supported_by_import_contract"]) if deferred else item
-    contacts = HostContact.objects.prefetch_related(Prefetch("hosts", queryset=Host.objects.order_by("pk"))).order_by("pk")
+        yield _deferred_item(item, ["wildcard_host_not_supported_by_import_contract"]) if obj.host_id in wildcards else item
+    contacts = HostContact.objects.prefetch_related(Prefetch("hosts", queryset=Host.objects.only("pk").order_by("pk"))).order_by("pk")
     for obj in contacts.iterator(chunk_size=chunk_size):
-        if deferred:
-            for host in obj.hosts.all():
-                if host.pk in wildcards:
-                    yield _deferred_item(
-                        _item(
-                            f"host_contact_host:{obj.pk}:{host.pk}",
-                            "host_contact_host",
-                            {"contact_ref": _ref("host_contact", obj.pk), "host_name_ref": _ref("host", host.pk)},
-                        ),
-                        ["wildcard_host_not_supported_by_import_contract"],
-                    )
-        else:
-            hosts = [_ref("host", host.pk) for host in obj.hosts.all() if host.pk not in wildcards]
-            yield _item(_ref("host_contact", obj.pk), "host_contact", {"email": obj.email, "hosts": hosts})
-    yield from _host_group_items(wildcards, chunk_size, deferred=deferred)
-    yield from _community_assignment_items(index, wildcards, chunk_size, deferred=deferred)
-
-
-def _community_assignment_items(
-    index: NetworkIndex, wildcards: set[int], chunk_size: int, *, deferred: bool = False
-) -> Iterator[dict[str, Any]]:
-    """Translate only unanimous, complete per-IP memberships to an attachment.
-
-    Inspect every row on an attachment before emitting anything for it. Ambiguous
-    memberships retain their original host/IP/community edges in deferred items.
-    The working set is bounded to a single host, plus iterator prefetch batches.
-    """
-    shared = _shared_ip_addresses(wildcards)
-    mappings = HostCommunityMapping.objects.select_related("community__network").order_by("pk")
-    ips = Ipaddress.objects.prefetch_related(Prefetch("hostcommunitymapping_set", queryset=mappings)).order_by("host_id", "pk")
-    for _host_id, host_ips in groupby(ips.iterator(chunk_size=chunk_size), key=lambda obj: obj.host_id):
-        attachments = defaultdict(list)
-        for ip in host_ips:
-            attachment, _mac, reasons = _ip_translation(ip, index, wildcards, shared)
-            attachments[attachment or _ref("ip_address", ip.pk)].append((ip, attachment, reasons))
-        for rows in attachments.values():
-            reasons = set()
-            memberships = []
-            has_unassigned = False
-            for ip, attachment, ip_reasons in rows:
-                reasons.update(ip_reasons)
-                ip_mappings = list(ip.hostcommunitymapping_set.all())
-                has_unassigned |= not ip_mappings
-                match = index.match(ip.ipaddress)
-                for mapping in ip_mappings:
-                    memberships.append((mapping, ip, attachment))
-                    if mapping.host_id != ip.host_id:
-                        reasons.add("community_host_does_not_match_ip_host")
-                    if match is not None and mapping.community.network_id != match[0]:
-                        reasons.add("community_does_not_match_ip_network")
-                    if mapping.community.network.policy_id is None:
-                        reasons.add("community_network_without_policy")
-            if not memberships:
-                continue
-            if has_unassigned:
-                reasons.add("attachment_mixes_assigned_and_unassigned_ips")
-            if len({mapping.community_id for mapping, _, _ in memberships}) > 1:
-                reasons.add("attachment_has_conflicting_communities")
-            if bool(reasons) != deferred:
-                continue
-            if deferred:
-                for mapping, ip, attachment in memberships:
-                    yield _deferred_item(
-                        _item(
-                            _ref("host_community_mapping", mapping.pk),
-                            "host_community_mapping",
-                            _without_none(
-                                {
-                                    "host_name_ref": _ref("host", mapping.host_id),
-                                    "ip_address_ref": _ref("ip_address", ip.pk),
-                                    "community_name_ref": _ref("community", mapping.community_id),
-                                    "attachment_id_ref": attachment,
-                                }
-                            ),
-                        ),
-                        sorted(reasons),
-                    )
-            else:
-                mapping, _ip, attachment = min(memberships, key=lambda member: member[0].pk)
-                yield _item(
-                    _ref("attachment_community_assignment", mapping.pk),
-                    "attachment_community_assignment",
-                    {
-                        "attachment_id_ref": attachment,
-                        "policy_name_ref": _ref("network_policy", mapping.community.network.policy_id),
-                        "community_name_ref": _ref("community", mapping.community_id),
-                    },
+        hosts = [_ref("host", host.pk) for host in obj.hosts.all() if host.pk not in wildcards]
+        yield _item(_ref("host_contact", obj.pk), "host_contact", {"email": obj.email, "hosts": hosts})
+        for host in obj.hosts.all():
+            if host.pk in wildcards:
+                yield _deferred_item(
+                    _item(
+                        f"host_contact_host:{obj.pk}:{host.pk}",
+                        "host_contact_host",
+                        {"contact_ref": _ref("host_contact", obj.pk), "host_name_ref": _ref("host", host.pk)},
+                    ),
+                    ["wildcard_host_not_supported_by_import_contract"],
                 )
+    yield from _host_group_items(wildcards, chunk_size)
+
+
+@dataclass
+class _AttachmentMemberships:
+    """Only unanimous, complete per-IP memberships can become an attachment assignment."""
+
+    attachment: str | None
+    mappings: list[HostCommunityMapping] = field(default_factory=list)
+    reasons: set[str] = field(default_factory=set)
+    has_unassigned: bool = False
+
+    def add(self, ip: Ipaddress, network_id: int | None, ip_reasons: list[str]) -> None:
+        self.reasons.update(ip_reasons)
+        if not ip.snapshot_mappings:
+            self.has_unassigned = True
+        for mapping in ip.snapshot_mappings:
+            self.mappings.append(mapping)
+            if mapping.host_id != ip.host_id:
+                self.reasons.add("community_host_does_not_match_ip_host")
+            if network_id is not None and mapping.community.network_id != network_id:
+                self.reasons.add("community_does_not_match_ip_network")
+            if mapping.community.network.policy_id is None:
+                self.reasons.add("community_network_without_policy")
+
+    def items(self) -> Iterator[dict[str, Any]]:
+        if not self.mappings:
+            return
+        if self.has_unassigned:
+            self.reasons.add("attachment_mixes_assigned_and_unassigned_ips")
+        if len({mapping.community_id for mapping in self.mappings}) > 1:
+            self.reasons.add("attachment_has_conflicting_communities")
+        if self.reasons:
+            for mapping in self.mappings:
+                yield _deferred_item(
+                    _item(
+                        _ref("host_community_mapping", mapping.pk),
+                        "host_community_mapping",
+                        _without_none(
+                            {
+                                "host_name_ref": _ref("host", mapping.host_id),
+                                "ip_address_ref": _ref("ip_address", mapping.ipaddress_id),
+                                "community_name_ref": _ref("community", mapping.community_id),
+                                "attachment_id_ref": self.attachment,
+                            }
+                        ),
+                    ),
+                    sorted(self.reasons),
+                )
+        else:
+            mapping = min(self.mappings, key=lambda mapping: mapping.pk)
+            yield _item(
+                _ref("attachment_community_assignment", mapping.pk),
+                "attachment_community_assignment",
+                {
+                    "attachment_id_ref": self.attachment,
+                    "policy_name_ref": _ref("network_policy", mapping.community.network.policy_id),
+                    "community_name_ref": _ref("community", mapping.community_id),
+                },
+            )
 
 
 def _topological_group_order(group_ids: set[int], parent_links: list[tuple[int, int]]) -> tuple[list[int], dict[int, set[int]]]:
@@ -820,7 +788,7 @@ def _topological_group_order(group_ids: set[int], parent_links: list[tuple[int, 
     return ordered, parents_by_child
 
 
-def _host_group_items(wildcards: set[int], chunk_size: int, *, deferred: bool = False) -> Iterator[dict[str, Any]]:
+def _host_group_items(wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
     groups = {
         pk: (name, description) for pk, name, description in HostGroup.objects.order_by("pk").values_list("pk", "name", "description")
     }
@@ -834,8 +802,7 @@ def _host_group_items(wildcards: set[int], chunk_size: int, *, deferred: bool = 
     )
     ordered, parents_by_child = _topological_group_order(set(groups), parent_links)
     blocked = set(groups) - set(ordered)
-    if deferred:
-        ordered += sorted(blocked)
+    ordered += sorted(blocked)
 
     host_field = HostGroup._meta.get_field("hosts")
     host_source = host_field.m2m_field_name()
@@ -863,7 +830,8 @@ def _host_group_items(wildcards: set[int], chunk_size: int, *, deferred: bool = 
             owners_by_group[group_id].append(owner_name)
         for group_id in batch:
             name, description = groups[group_id]
-            if deferred and group_id not in blocked:
+            deferred = group_id in blocked
+            if not deferred:
                 for host_id in hosts_by_group[group_id]:
                     if host_id in wildcards:
                         yield _deferred_item(
@@ -874,7 +842,6 @@ def _host_group_items(wildcards: set[int], chunk_size: int, *, deferred: bool = 
                             ),
                             ["wildcard_host_not_supported_by_import_contract"],
                         )
-                continue
             item = _item(
                 _ref("host_group", group_id),
                 "host_group",
@@ -889,79 +856,45 @@ def _host_group_items(wildcards: set[int], chunk_size: int, *, deferred: bool = 
             yield _deferred_item(item, ["host_group_parent_cycle_or_dependency"]) if deferred else item
 
 
-def _host_policy_items(wildcards: set[int], chunk_size: int, *, deferred: bool = False) -> Iterator[dict[str, Any]]:
-    if not deferred:
-        for obj in HostPolicyAtom.objects.order_by("pk").iterator(chunk_size=chunk_size):
-            yield _item(_ref("host_policy_atom", obj.pk), "host_policy_atom", {"name": obj.name, "description": obj.description})
-    roles = HostPolicyRole.objects.prefetch_related(
-        Prefetch("atoms", queryset=HostPolicyAtom.objects.order_by("pk")),
-        Prefetch("hosts", queryset=Host.objects.order_by("pk")),
-        Prefetch("labels", queryset=Label.objects.order_by("pk")),
-    ).order_by("pk")
-    if not deferred:
-        for obj in roles.iterator(chunk_size=chunk_size):
-            yield _item(_ref("host_policy_role", obj.pk), "host_policy_role", {"name": obj.name, "description": obj.description})
-    for role in roles.iterator(chunk_size=chunk_size):
-        if deferred:
-            for host in role.hosts.all():
-                if host.pk in wildcards:
-                    yield _deferred_item(
-                        _item(
-                            f"host_policy_role_host:{role.pk}:{host.pk}",
-                            "host_policy_role_host",
-                            {"role_name_ref": _ref("host_policy_role", role.pk), "host_name_ref": _ref("host", host.pk)},
-                        ),
-                        ["wildcard_host_not_supported_by_import_contract"],
-                    )
-            continue
-        for atom in role.atoms.all():
-            yield _item(
-                f"host_policy_role_atom:{role.pk}:{atom.pk}",
-                "host_policy_role_atom",
-                {"role_name_ref": _ref("host_policy_role", role.pk), "atom_name_ref": _ref("host_policy_atom", atom.pk)},
+def _host_policy_items(wildcards: set[int], chunk_size: int) -> Iterator[dict[str, Any]]:
+    for obj in HostPolicyAtom.objects.order_by("pk").iterator(chunk_size=chunk_size):
+        yield _item(_ref("host_policy_atom", obj.pk), "host_policy_atom", {"name": obj.name, "description": obj.description})
+    for obj in HostPolicyRole.objects.order_by("pk").iterator(chunk_size=chunk_size):
+        yield _item(_ref("host_policy_role", obj.pk), "host_policy_role", {"name": obj.name, "description": obj.description})
+
+    # A single role can have many hosts. Stream the join tables themselves
+    # instead of materializing every related object in each role batch.
+    for relationship, target_kind, ref_field in (
+        ("atoms", "host_policy_atom", "atom_name_ref"),
+        ("hosts", "host", "host_name_ref"),
+        ("labels", "label", "label_name_ref"),
+    ):
+        field = HostPolicyRole._meta.get_field(relationship)
+        source = field.m2m_field_name() + "_id"
+        target = field.m2m_reverse_field_name() + "_id"
+        links = field.remote_field.through.objects.order_by(source, target).values_list(source, target)
+        kind = f"host_policy_role_{relationship[:-1]}"
+        for role_id, target_id in links.iterator(chunk_size=chunk_size):
+            item = _item(
+                f"{kind}:{role_id}:{target_id}",
+                kind,
+                {"role_name_ref": _ref("host_policy_role", role_id), ref_field: _ref(target_kind, target_id)},
             )
-        for host in role.hosts.all():
-            if host.pk not in wildcards:
-                yield _item(
-                    f"host_policy_role_host:{role.pk}:{host.pk}",
-                    "host_policy_role_host",
-                    {"role_name_ref": _ref("host_policy_role", role.pk), "host_name_ref": _ref("host", host.pk)},
-                )
-        for label in role.labels.all():
-            yield _item(
-                f"host_policy_role_label:{role.pk}:{label.pk}",
-                "host_policy_role_label",
-                {"role_name_ref": _ref("host_policy_role", role.pk), "label_name_ref": _ref("label", label.pk)},
-            )
+            if target_kind == "host" and target_id in wildcards:
+                _deferred_item(item, ["wildcard_host_not_supported_by_import_contract"])
+            yield item
 
 
-def iter_import_items(chunk_size: int) -> Iterator[dict[str, Any]]:
-    wildcards = _wildcard_ids()
-    index = NetworkIndex()
+def iter_snapshot_items(chunk_size: int) -> Iterator[dict[str, Any]]:
+    """Translate each row once. The writer separates deferred rows from normal items."""
+    wildcards: set[int] = set()
     yield from _base_items(chunk_size)
     yield from _network_zone_items(chunk_size)
     yield from _host_items(wildcards, chunk_size)
-    yield from _attachment_items(index, wildcards, chunk_size)
-    yield from _ip_items(index, wildcards, chunk_size)
+    yield from _ip_items(NetworkIndex(), wildcards, chunk_size)
     yield from _dns_record_items(wildcards, chunk_size)
-    yield from _relationship_items(index, wildcards, chunk_size)
+    yield from _relationship_items(wildcards, chunk_size)
     yield from _host_policy_items(wildcards, chunk_size)
-
-
-def iter_deferred_record_items(chunk_size: int) -> Iterator[dict[str, Any]]:
-    """Preserve records that cannot safely be translated, including raw values."""
-    yield from _deferred_dns_record_items(_wildcard_ids(), chunk_size)
-
-
-def iter_deferred_items(chunk_size: int) -> Iterator[dict[str, Any]]:
-    """Preserve source objects and relationships requiring consumer handling."""
-    wildcards = _wildcard_ids()
-    index = NetworkIndex()
-    yield from _community_items(chunk_size, deferred=True)
-    yield from _host_items(wildcards, chunk_size, deferred=True)
-    yield from _ip_items(index, wildcards, chunk_size, deferred=True)
-    yield from _relationship_items(index, wildcards, chunk_size, deferred=True)
-    yield from _host_policy_items(wildcards, chunk_size, deferred=True)
 
 
 @dataclass(frozen=True)
@@ -1086,23 +1019,22 @@ def iter_permission_items(chunk_size: int) -> Iterator[dict[str, Any]]:
         )
 
 
-def _write_ndjson(
-    path: Path,
-    values: Iterable[dict[str, Any]],
-    budget: SnapshotResourceBudget,
-) -> SnapshotDataFile:
-    digest = hashlib.sha256()
-    count = 0
-    size = 0
-    with path.open("wb") as output:
-        for value in values:
-            encoded = _json_bytes(value) + b"\n"
-            budget.consume(len(encoded))
-            output.write(encoded)
-            digest.update(encoded)
-            count += 1
-            size += len(encoded)
-    return SnapshotDataFile(path=path, count=count, sha256=digest.hexdigest(), size=size)
+class _NDJSONWriter:
+    def __init__(self, output: BinaryIO, budget: SnapshotResourceBudget):
+        self.output = output
+        self.budget = budget
+        self.digest = hashlib.sha256()
+        self.count = 0
+
+    def write(self, value: dict[str, Any]) -> None:
+        encoded = _json_bytes(value) + b"\n"
+        self.budget.consume(len(encoded))
+        self.output.write(encoded)
+        self.digest.update(encoded)
+        self.count += 1
+
+    def metadata(self) -> SnapshotDataFile:
+        return SnapshotDataFile(path=Path(self.output.name), count=self.count, sha256=self.digest.hexdigest(), size=self.output.tell())
 
 
 def _write_snapshot_data(
@@ -1120,27 +1052,36 @@ def _write_snapshot_data(
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             cursor.execute("SELECT transaction_timestamp()")
             database_timestamp = cursor.fetchone()[0]
-            items = _write_ndjson(directory / "items.ndjson", iter_import_items(chunk_size), budget)
-            deferred_records = _write_ndjson(
-                directory / "deferred-records.ndjson",
-                iter_deferred_record_items(chunk_size),
-                budget,
-            )
-            deferred_items = _write_ndjson(directory / "deferred-items.ndjson", iter_deferred_items(chunk_size), budget)
-            permissions = (
-                _write_ndjson(directory / "permissions.ndjson", iter_permission_items(chunk_size), budget) if include_permissions else None
-            )
+            with ExitStack() as files:
+
+                def writer(name: str) -> _NDJSONWriter:
+                    return _NDJSONWriter(files.enter_context((directory / name).open("wb")), budget)
+
+                items = writer("items.ndjson")
+                deferred_records = writer("deferred-records.ndjson")
+                deferred_items = writer("deferred-items.ndjson")
+                for item in iter_snapshot_items(chunk_size):
+                    if "deferred" not in item:
+                        items.write(item)
+                    elif item["kind"] == "record":
+                        deferred_records.write(item)
+                    else:
+                        deferred_items.write(item)
+                permissions = writer("permissions.ndjson") if include_permissions else None
+                if permissions is not None:
+                    for permission in iter_permission_items(chunk_size):
+                        permissions.write(permission)
+                return SnapshotData(
+                    items=items.metadata(),
+                    deferred_records=deferred_records.metadata(),
+                    deferred_items=deferred_items.metadata(),
+                    permissions=permissions.metadata() if permissions else None,
+                    database_timestamp=database_timestamp,
+                )
     except SnapshotError:
         raise
     except DatabaseError as error:
         raise SnapshotUnavailable("A consistent database snapshot could not be read") from error
-    return SnapshotData(
-        items=items,
-        deferred_records=deferred_records,
-        deferred_items=deferred_items,
-        permissions=permissions,
-        database_timestamp=database_timestamp,
-    )
 
 
 def _write_json_array(output, path: Path, budget: SnapshotResourceBudget) -> None:
@@ -1330,6 +1271,10 @@ def create_snapshot_artifact(
 
 
 class SnapshotFileResponse(FileResponse):
+    # The counting wrapper bypasses sendfile, so avoid a Python iteration and
+    # socket write per 4 KiB for large downloads.
+    block_size = 64 * 1024
+
     def __init__(self, artifact: SnapshotArtifact):
         self.artifact = artifact
         self.bytes_sent = 0
@@ -1431,8 +1376,8 @@ def _parse_request(request) -> SnapshotOptions:
     accept = request.headers.get("Accept", "*/*")
     if not _header_allows(accept, media_type):
         raise SnapshotNotAcceptable(f"The requested format requires Accept: {media_type}")
-    accept_encoding = request.headers.get("Accept-Encoding", "")
-    if accept_encoding and not _header_allows(accept_encoding, "gzip"):
+    accept_encoding = request.headers.get("Accept-Encoding")
+    if accept_encoding is not None and not _header_allows(accept_encoding, "gzip"):
         raise SnapshotNotAcceptable("The snapshot requires gzip content encoding")
     return SnapshotOptions(snapshot_format=snapshot_format, include_permissions=include_permissions)
 
@@ -1441,6 +1386,10 @@ class SnapshotView(APIView):
     permission_classes = (IsSnapshotterOrAdmin,)
     renderer_classes = (SnapshotArchiveRenderer, SnapshotJSONRenderer)
     throttle_classes = (SnapshotRateThrottle,)
+
+    def get_throttles(self):
+        # Metadata probes and unsupported methods never generate an artifact.
+        return super().get_throttles() if self.request.method == "GET" else []
 
     def handle_exception(self, exc: Exception) -> Response:
         if isinstance(exc, PermissionDenied):
@@ -1506,6 +1455,14 @@ class SnapshotView(APIView):
         started_at = monotonic()
         try:
             options = _parse_request(request)
+            if request.method == "HEAD":
+                # Digest and length are unavailable without a full export.
+                media_type = ARCHIVE_MEDIA_TYPE if options.snapshot_format == ARCHIVE_FORMAT else JSON_MEDIA_TYPE
+                return StreamingHttpResponse(
+                    (),
+                    content_type=media_type,
+                    headers={"Content-Encoding": "gzip", "Cache-Control": "private, no-store"},
+                )
             with snapshot_generation_lock():
                 artifact = create_snapshot_artifact(
                     options.snapshot_format,

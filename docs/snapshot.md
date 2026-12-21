@@ -165,8 +165,10 @@ uncompressed NDJSON and compressed response. `MREG_SNAPSHOT_CHUNK_SIZE`
 controls ORM iterator batches and defaults to 2000.
 
 Only one artifact is generated at a time across application workers sharing
-the PostgreSQL cluster. Additional concurrent attempts receive `429 Too Many
+the PostgreSQL database. Additional concurrent attempts receive `429 Too Many
 Requests`; a separate per-principal throttle defaults to two attempts per hour.
+An authenticated HEAD request validates the requested format and returns the
+media type and encoding without generating an artifact or consuming quota.
 Throttle history is stored in PostgreSQL and updated under a row lock, so the
 limit is shared across workers and survives restarts. Apply database migrations
 before deploying this endpoint. This operational state is excluded from exports.

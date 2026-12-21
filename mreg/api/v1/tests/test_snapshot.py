@@ -41,9 +41,7 @@ from mreg.api.v1.snapshot import (
     SnapshotResourceBudget,
     SnapshotUnavailable,
     SnapshotView,
-    _attachment_items,
     _header_allows,
-    _host_dns_record_items,
     _host_group_items,
     _ip_items,
     _normalized_mac,
@@ -53,9 +51,7 @@ from mreg.api.v1.snapshot import (
     _topological_group_order,
     _write_snapshot_data,
     create_snapshot_artifact,
-    iter_deferred_record_items,
-    iter_deferred_items,
-    iter_import_items,
+    iter_snapshot_items,
     iter_permission_items,
     snapshot_generation_lock,
 )
@@ -414,9 +410,7 @@ class SnapshotDataWritingTests(SimpleTestCase):
             tempfile.TemporaryDirectory() as directory,
             mock.patch("mreg.api.v1.snapshot.connection", connection),
             mock.patch("mreg.api.v1.snapshot.transaction.atomic", return_value=nullcontext()),
-            mock.patch("mreg.api.v1.snapshot.iter_import_items", return_value=ITEMS),
-            mock.patch("mreg.api.v1.snapshot.iter_deferred_record_items", return_value=DEFERRED_RECORDS),
-            mock.patch("mreg.api.v1.snapshot.iter_deferred_items", return_value=DEFERRED_ITEMS),
+            mock.patch("mreg.api.v1.snapshot.iter_snapshot_items", return_value=ITEMS + DEFERRED_RECORDS + DEFERRED_ITEMS),
             mock.patch("mreg.api.v1.snapshot.iter_permission_items", return_value=PERMISSIONS),
         ):
             data = _write_snapshot_data(Path(directory), 10, include_permissions=True)
@@ -468,6 +462,19 @@ class SnapshotGenerationLockTests(SimpleTestCase):
             pass
         self.assertEqual(cursor.execute.call_count, 2)
 
+    def test_failed_lock_acquisition_discards_uncertain_session(self):
+        connection, cursor = self.fake_connection()
+        connection.connection = mock.Mock()
+        cursor.fetchone.side_effect = DatabaseError("response lost")
+        with (
+            mock.patch("mreg.api.v1.snapshot.connection", connection),
+            self.assertRaises(SnapshotUnavailable),
+            snapshot_generation_lock(),
+        ):
+            self.fail("Failed acquisition should prevent snapshot generation")
+        connection.connection.close.assert_called_once()
+        connection.close.assert_called_once()
+
     def test_busy_lock_is_rejected(self):
         connection, _cursor = self.fake_connection(acquired=False)
         with (
@@ -485,42 +492,41 @@ class SnapshotTranslationValidationTests(ParametrizedTestCase, SimpleTestCase):
             host_id=host_id,
             ipaddress=ipaddress,
             macaddress=macaddress,
+            snapshot_mappings=[],
         )
+
+    def ip_items(self, rows, *, network_id=None, wildcards=None):
+        index = mock.Mock()
+        index.match.return_value = network_id
+        with (
+            mock.patch("mreg.api.v1.snapshot._shared_ip_addresses", return_value=set()),
+            mock.patch("mreg.api.v1.snapshot._ip_rows", return_value=rows),
+            mock.patch("mreg.api.v1.snapshot._ptr_override_items", return_value=[]),
+        ):
+            return list(_ip_items(index, wildcards or set(), 10))
 
     def test_wildcard_ip_does_not_invent_an_attachment(self):
         row = self.ip_row(macaddress="aa:bb:cc:dd:ee:ff")
-        with mock.patch("mreg.api.v1.snapshot._ip_rows", return_value=[row]):
-            self.assertEqual(list(_attachment_items(mock.Mock(), {row.host_id}, 10)), [])
+        items = self.ip_items([row], network_id=7, wildcards={row.host_id})
+        self.assertEqual([item["kind"] for item in items], ["ip_address"])
+        self.assertNotIn("attachment_id_ref", items[0]["attributes"])
 
     def test_unregistered_ip_does_not_invent_an_attachment(self):
-        row = self.ip_row()
-        index = mock.Mock()
-        index.match.return_value = None
-        with mock.patch("mreg.api.v1.snapshot._ip_rows", return_value=[row]):
-            self.assertEqual(list(_attachment_items(index, set(), 10)), [])
+        items = self.ip_items([self.ip_row()])
+        self.assertEqual([item["kind"] for item in items], ["ip_address"])
+        self.assertNotIn("attachment_id_ref", items[0]["attributes"])
 
     def test_duplicate_attachment_is_emitted_once(self):
         rows = [
             self.ip_row(pk=1, ipaddress="192.0.2.10"),
             self.ip_row(pk=2, ipaddress="192.0.2.11"),
         ]
-        index = mock.Mock()
-        index.match.return_value = (7, "192.0.2.0/24")
-        with mock.patch("mreg.api.v1.snapshot._ip_rows", return_value=rows):
-            attachments = list(_attachment_items(index, set(), 10))
-
-        self.assertEqual(len(attachments), 1)
+        items = self.ip_items(rows, network_id=7)
+        self.assertEqual([item["kind"] for item in items], ["host_attachment", "ip_address", "ip_address"])
 
     def test_unregistered_ip_preserves_its_host_and_mac(self):
         row = self.ip_row(macaddress="aa:bb:cc:dd:ee:ff")
-        index = mock.Mock()
-        index.match.return_value = None
-        with (
-            mock.patch("mreg.api.v1.snapshot._shared_ip_addresses", return_value=set()),
-            mock.patch("mreg.api.v1.snapshot._ip_rows", return_value=[row]),
-        ):
-            self.assertEqual(list(_ip_items(index, set(), 10)), [])
-            item = list(_ip_items(index, set(), 10, deferred=True))[0]
+        [item] = self.ip_items([row])
         self.assertEqual(item["attributes"], {"host_name_ref": "host:1", "address": row.ipaddress, "mac_address": row.macaddress})
         self.assertEqual(item["deferred"]["reasons"], ["ip_address_outside_registered_networks"])
 
@@ -561,6 +567,7 @@ class SnapshotRequestTests(ParametrizedTestCase, SimpleTestCase):
     @parametrize(
         "header",
         [
+            param("", id="no_codings"),
             param("br, gzip;q=0", id="explicit_gzip"),
             param("gzip;q=0, *;q=1", id="gzip_overrides_wildcard"),
         ],
@@ -846,6 +853,45 @@ class SnapshotDatabaseIntegrationTests(ParametrizedTestCase, TransactionTestCase
         self.host = Host.objects.create(name="snapshot.example.org")
         self.address = Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.10")
 
+    @mock.patch("mreg.api.v1.snapshot.create_snapshot_artifact")
+    def test_metadata_requests_do_not_export_or_consume_quota(self, create):
+        response = self.client.head(f"/api/v1/snapshot?format={JSON_FORMAT}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertEqual(response["Content-Encoding"], "gzip")
+        self.assertFalse(response.has_header("Content-Length"))
+        self.assertEqual(b"".join(response.streaming_content), b"")
+        self.assertEqual(self.client.options("/api/v1/snapshot").status_code, 200)
+        create.assert_not_called()
+        self.assertFalse(SnapshotThrottleState.objects.exists())
+
+    def test_failed_unlock_discards_pooled_session(self):
+        def fail_unlock(execute, sql, params, many, context):
+            if "pg_advisory_unlock" in sql:
+                raise DatabaseError("could not unlock")
+            return execute(sql, params, many, context)
+
+        with (
+            mock.patch("mreg.api.v1.snapshot.log.exception") as failed,
+            connection.execute_wrapper(fail_unlock),
+            snapshot_generation_lock(),
+        ):
+            session = connection.connection
+        failed.assert_called_once_with("snapshot_lock_release_failed")
+        self.assertTrue(session.closed)
+        with psycopg.connect(**connection.get_connection_params(), autocommit=True) as other:
+            self.assertTrue(other.execute("SELECT pg_try_advisory_lock(%s)", [SNAPSHOT_ADVISORY_LOCK_ID]).fetchone()[0])
+
+    def test_storage_failure_closes_transaction_and_removes_intermediate_files(self):
+        with tempfile.TemporaryDirectory() as directory, override_settings(MREG_SNAPSHOT_TMPDIR=directory, MREG_SNAPSHOT_MAX_BYTES=1):
+            response = self.client.get("/api/v1/snapshot")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.data["error"], "snapshot_limit_exceeded")
+            self.assertFalse(connection.in_atomic_block)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        with psycopg.connect(**connection.get_connection_params(), autocommit=True) as other:
+            self.assertTrue(other.execute("SELECT pg_try_advisory_lock(%s)", [SNAPSHOT_ADVISORY_LOCK_ID]).fetchone()[0])
+
     @parametrize("snapshot_format", [param(ARCHIVE_FORMAT, id="archive"), param(JSON_FORMAT, id="json")])
     def test_download_preserves_shared_and_unregistered_assignments(self, snapshot_format):
         second = Host.objects.create(name="second.example.org", comment="Shared service address")
@@ -988,6 +1034,15 @@ class SnapshotDatabaseIntegrationTests(ParametrizedTestCase, TransactionTestCase
         self.assertFalse(response.artifact.path.exists())
 
 
+def snapshot_sections(chunk_size=10):
+    items = list(iter_snapshot_items(chunk_size))
+    return (
+        [item for item in items if "deferred" not in item],
+        [item for item in items if "deferred" in item and item["kind"] == "record"],
+        [item for item in items if "deferred" in item and item["kind"] != "record"],
+    )
+
+
 class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
     """Exercise the complete successful legacy-to-snapshot translation graph."""
 
@@ -1103,7 +1158,7 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
         )
 
     def test_dependency_ordered_translation_covers_supported_legacy_models(self):
-        items = list(iter_import_items(10))
+        items, deferred_records, _ = snapshot_sections()
         json.dumps(items)
         kinds = {item["kind"] for item in items}
         self.assertTrue(
@@ -1154,7 +1209,6 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
             [255, 255, 90],
         )
 
-        deferred_records = list(iter_deferred_record_items(10))
         self.assertEqual(
             {item["attributes"]["type_name"] for item in deferred_records},
             {"HINFO", "LOC", "SSHFP"},
@@ -1182,6 +1236,32 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
     def test_network_index_returns_none_when_no_network_matches(self):
         self.assertIsNone(NetworkIndex().match("203.0.113.1"))
 
+    def test_network_index_matches_longest_prefix_within_family(self):
+        subnet = Network.objects.create(network="192.0.2.0/25")
+        ipv6 = Network.objects.create(network="::/0")
+        ipv6_subnet = Network.objects.create(network="2001:db8::/64")
+        index = NetworkIndex()
+        self.assertEqual(index.match("192.0.2.127"), subnet.pk)
+        self.assertEqual(index.match("192.0.2.128"), self.network.pk)
+        self.assertEqual(index.match("2001:db8::1"), ipv6_subnet.pk)
+        self.assertEqual(index.match("::1"), ipv6.pk)
+        self.assertIsNone(index.match("0.0.0.1"))
+
+    def test_ip_queries_are_batched_and_snapshot_order_is_stable(self):
+        second = Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.21", macaddress=self.ip.macaddress)
+        HostCommunityMapping.objects.create(host=self.host, ipaddress=second, community=self.community)
+        index = NetworkIndex()
+        # One shared-address aggregate, IP cursor, mapping prefetch and PTR cursor.
+        with self.assertNumQueries(4):
+            list(_ip_items(index, set(), 10))
+        small = list(iter_snapshot_items(1))
+        self.assertEqual(small, list(iter_snapshot_items(10)))
+        seen = set()
+        for item in small:
+            if "deferred" not in item:
+                self.assertTrue(set(snapshot_references(item)) <= seen, item)
+                seen.add(item["ref"])
+
     def test_host_group_relationships_are_deterministic(self):
         first = Host.objects.create(name="first.example.org", zone=self.forward_zone)
         second = Host.objects.create(name="second.example.org", zone=self.forward_zone)
@@ -1196,8 +1276,9 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
         host = Host.objects.create(name="orphan.example.org")
         record = Mx.objects.create(host=host, priority=10, mx="mail.example.org")
         reference = f"record_mx:{record.pk}"
-        self.assertNotIn(reference, {item["ref"] for item in _host_dns_record_items(set(), 10, deferred=False)})
-        item = next(item for item in iter_deferred_record_items(10) if item["ref"] == reference)
+        items, deferred_records, _ = snapshot_sections()
+        self.assertNotIn(reference, {item["ref"] for item in items})
+        item = next(item for item in deferred_records if item["ref"] == reference)
         self.assertEqual(item["attributes"]["data"], {"preference": 10, "exchange": "mail.example.org"})
         self.assertEqual(item["source_host_ref"], f"host:{host.pk}")
         self.assertEqual(item["deferred"]["reasons"], ["mx_owner_without_forward_zone"])
@@ -1208,8 +1289,9 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
         self.ip.macaddress = mac
         self.ip.save(update_fields=["macaddress"])
         unassigned = Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.21", macaddress=mac)
-        self.assertFalse(any(item["kind"] == "attachment_community_assignment" for item in iter_import_items(10)))
-        mappings = [item for item in iter_deferred_items(10) if item["kind"] == "host_community_mapping"]
+        items, _, deferred = snapshot_sections(chunk_size=1)
+        self.assertFalse(any(item["kind"] == "attachment_community_assignment" for item in items))
+        mappings = [item for item in deferred if item["kind"] == "host_community_mapping"]
         self.assertEqual(len(mappings), 1)
         self.assertEqual(mappings[0]["attributes"]["ip_address_ref"], f"ip_address:{self.ip.pk}")
         self.assertNotEqual(mappings[0]["attributes"]["ip_address_ref"], f"ip_address:{unassigned.pk}")
@@ -1221,13 +1303,13 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
         self.ip.save(update_fields=["macaddress"])
         second = Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.21")
         HostCommunityMapping.objects.create(host=self.host, ipaddress=second, community=self.community)
-        items = list(iter_import_items(10))
+        items, _, _ = snapshot_sections()
         self.assertEqual(sum(item["kind"] == "attachment_community_assignment" for item in items), 1)
         self.assertEqual(sum(item["kind"] == "ip_address" for item in items), 2)
 
     def test_unassigned_ip_on_a_different_attachment_is_preserved(self):
         second = Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.21", macaddress="aa:bb:cc:dd:ee:00")
-        items = list(iter_import_items(10))
+        items, _, _ = snapshot_sections()
         assignment = next(item for item in items if item["kind"] == "attachment_community_assignment")
         address = next(item for item in items if item["ref"] == f"ip_address:{second.pk}")
         self.assertNotEqual(assignment["attributes"]["attachment_id_ref"], address["attributes"]["attachment_id_ref"])
@@ -1236,8 +1318,9 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
         second = Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.21", macaddress=self.ip.macaddress)
         community = Community.objects.create(name="other", network=self.network)
         HostCommunityMapping.objects.create(host=self.host, ipaddress=second, community=community)
-        self.assertFalse(any(item["kind"] == "attachment_community_assignment" for item in iter_import_items(10)))
-        mappings = [item for item in iter_deferred_items(10) if item["kind"] == "host_community_mapping"]
+        items, _, deferred = snapshot_sections(chunk_size=1)
+        self.assertFalse(any(item["kind"] == "attachment_community_assignment" for item in items))
+        mappings = [item for item in deferred if item["kind"] == "host_community_mapping"]
         self.assertEqual(
             {item["attributes"]["community_name_ref"] for item in mappings}, {f"community:{self.community.pk}", f"community:{community.pk}"}
         )
@@ -1254,7 +1337,7 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
         for name in ("*.one.example.org", "*.two.example.org"):
             wildcard = Host.objects.create(name=name, zone=self.forward_zone)
             Ipaddress.objects.create(host=wildcard, ipaddress=address)
-        items = list(iter_import_items(10))
+        items, _, _ = snapshot_sections()
         allocations = [item for item in items if item["kind"] == "ip_address" and item["attributes"]["address"] == address]
         records = [
             item
@@ -1275,8 +1358,7 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
             first = self.ip
         host = Host.objects.create(name="duplicate.example.org", zone=self.forward_zone, comment="Secondary owner")
         second = Ipaddress.objects.create(host=host, ipaddress=address, macaddress="aa:bb:cc:dd:ee:01")
-        items = list(iter_import_items(10))
-        deferred = list(iter_deferred_items(10))
+        items, _, deferred = snapshot_sections()
         allocations = [item for item in deferred if item["kind"] == "ip_address" and item["attributes"]["address"] == address]
         self.assertEqual(
             {(item["ref"], item["attributes"]["host_name_ref"], item["attributes"]["mac_address"]) for item in allocations},
@@ -1297,8 +1379,8 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
     def test_unregistered_allocations_and_ptrs_are_preserved(self, address):
         ip = Ipaddress.objects.create(host=self.host, ipaddress=address, macaddress="aa:bb:cc:dd:ee:01")
         ptr = PtrOverride.objects.create(host=self.host, ipaddress=address)
-        items = list(iter_import_items(10))
-        deferred = {item["ref"]: item for item in iter_deferred_items(10)}
+        items, _, deferred_items = snapshot_sections()
+        deferred = {item["ref"]: item for item in deferred_items}
         self.assertEqual(
             deferred[f"ip_address:{ip.pk}"]["attributes"],
             {
@@ -1324,7 +1406,8 @@ class SnapshotItemTranslationTests(ParametrizedTestCase, TestCase):
 
     def test_unattached_contacts_are_preserved(self):
         contact = HostContact.objects.create(email="unattached@example.org")
-        item = next(item for item in iter_import_items(10) if item["ref"] == f"host_contact:{contact.pk}")
+        items, _, _ = snapshot_sections()
+        item = next(item for item in items if item["ref"] == f"host_contact:{contact.pk}")
         self.assertEqual(item["attributes"], {"email": contact.email, "hosts": []})
 
 
@@ -1352,9 +1435,7 @@ class SnapshotDeferredDataTests(ParametrizedTestCase, TestCase):
         cls.host = Host.objects.create(name="ordinary.example.org", comment="Ordinary host")
 
     def snapshot(self):
-        normal = list(iter_import_items(1))
-        deferred_records = list(iter_deferred_record_items(1))
-        deferred = list(iter_deferred_items(1))
+        normal, deferred_records, deferred = snapshot_sections(chunk_size=1)
         all_items = normal + deferred_records + deferred
         references = {item["ref"] for item in all_items}
         self.assertEqual(len(references), len(all_items))
@@ -1429,7 +1510,15 @@ class SnapshotDeferredDataTests(ParametrizedTestCase, TestCase):
             ["ip_address_shared_by_multiple_hosts", "ip_address_outside_registered_networks", "invalid_mac_address"],
         )
 
-    @parametrize("mac", [param("not-a-mac", id="text"), param("AA:BB:CC", id="short"), param("aa!!bb!!cc!!dd", id="punctuation")])
+    @parametrize(
+        "mac",
+        [
+            param("not-a-mac", id="text"),
+            param("AA:BB:CC", id="short"),
+            param("aa!!bb!!cc!!dd", id="punctuation"),
+            param("aa::bbccddeeff", id="misplaced_separators"),
+        ],
+    )
     def test_malformed_mac_is_preserved_without_an_attachment(self, mac):
         ip = Ipaddress.objects.create(host=self.host, ipaddress="192.0.2.50", macaddress=mac)
         ptr = PtrOverride.objects.create(host=self.host, ipaddress=ip.ipaddress)
