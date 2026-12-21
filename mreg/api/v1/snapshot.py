@@ -29,6 +29,7 @@ from django.db.models import Count, Prefetch
 from django.http import FileResponse, StreamingHttpResponse
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, OpenApiTypes, extend_schema
 from rest_framework.exceptions import PermissionDenied, Throttled
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
@@ -36,7 +37,7 @@ from rest_framework.views import APIView
 
 from hostpolicy.models import HostPolicyAtom, HostPolicyRole
 from mreg import __version__
-from mreg.api.permissions import IsSnapshotterOrAdmin
+from mreg.models.auth import User
 from mreg.models.base import Label, NameServer
 from mreg.models.host import BACnetID, Host, HostContact, HostGroup, Ipaddress, PtrOverride
 from mreg.models.network import NetGroupRegexPermission, Network, NetworkExcludedRange
@@ -112,6 +113,16 @@ class SnapshotLimitExceeded(SnapshotError):
 
 class SnapshotNotAcceptable(SnapshotRequestError):
     pass
+
+
+class IsSnapshotterOrAdmin(IsAuthenticated):
+    """Allow portable snapshots to dedicated group members and MREG admins."""
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        user = User.from_request(request)
+        return user.is_mreg_snapshotter or user.is_mreg_superuser_or_admin
 
 
 class SnapshotRateThrottle(SimpleRateThrottle):
