@@ -33,3 +33,18 @@ class ConcurrentAllocationTests(TransactionTestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(list(pool.map(allocate, [1, 2])), [201, 201])
         self.assertCountEqual(Ipaddress.objects.values_list("ipaddress", flat=True), ["192.0.2.1", "192.0.2.2"])
+
+    def test_duplicate_between_validation_and_save(self):
+        from rest_framework.exceptions import ValidationError
+        from mreg.api.v1.serializers import IpaddressSerializer
+        from mreg.models.host import Host
+
+        host = Host.objects.create(name="race.example.org")
+        data = {"host": host.pk, "ipaddress": "192.0.2.12"}
+        serializer = IpaddressSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        Ipaddress.objects.create(host=host, ipaddress=data["ipaddress"])
+        with self.assertRaises(ValidationError) as error:
+            serializer.save()
+        self.assertIn("ipaddress", error.exception.detail)
+        self.assertEqual(host.ipaddresses.count(), 1)
