@@ -53,6 +53,15 @@ class CommentRenderingTests(unittest.TestCase):
         self.assertIn("— → 2 (3)", body)
         self.assertIn("Fixture absent", body)
 
+    def test_compact_schedule_only_for_uniform_measurements(self):
+        parent = report(revision=BASE)
+        body = render(report(), {"parent": parent})
+        self.assertIn("| Benchmark | Result | Queries", body)
+        self.assertIn("2 timed runs and 3 warm-ups", body)
+        self.assertNotIn("Runs (warm-ups)", body)
+        parent["samples"][0]["timing"]["warmups"] = 1
+        self.assertIn("2 (1) → 2 (3)", render(report(), {"parent": parent}))
+
     def test_changed_fixtures_show_measurements_without_deltas(self):
         body = render(report(2), {"parent": report(20, scenario_hash="changed")})
         self.assertIn("20 → 2", body)
