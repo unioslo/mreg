@@ -21,3 +21,10 @@ class NameserversTestCase(MregAPITestCase):
         data = {'name': 'ns.example.org'}
         ret = self.assert_post('/nameservers/', data).data
         self.assert_delete(f"/nameservers/{ret['name']}")
+
+    def test_nameserver_collection_methods(self):
+        for family, zone in (("forward", "example.org"), ("reverse", "2.0.192.in-addr.arpa")):
+            url = f"/api/v1/zones/{family}/{zone}/nameservers"
+            self.assertEqual(set(self.client.options(url)["Allow"].split(", ")), {"GET", "PATCH", "OPTIONS", "HEAD"})
+            self.assertEqual(self.client.delete(url).status_code, 405)
+            self.assertEqual(self.client.put(url, {}, format="json").status_code, 405)
