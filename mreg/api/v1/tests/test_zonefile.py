@@ -200,3 +200,12 @@ class APIZonefileTestCase(MregAPITestCase):
                 self.assertNotIn(h['ip'], data)
             else:
                 self.assertIn(h['ip'], data)
+
+    def test_normalized_zone_and_external_suffix(self):
+        from mreg.utils import qualify
+
+        subzone = self.create_forward_zone("sub.example.org")
+        self.assertEqual(self._add_host("Upper.SUB.EXAMPLE.ORG", "192.0.2.1").data["zone"], subzone.pk)
+        self.assertEqual(qualify("mx.otherexample.org", "example.org"), "mx.otherexample.org.")
+        self.assertEqual(qualify("example.org", "example.org"), "@")
+        self.assertEqual(qualify("mx.example.org", "example.org"), "mx")

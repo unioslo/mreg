@@ -296,7 +296,7 @@ class ForwardFile(Common):
             root_data = self.host_data(root)
             if root_data:
                 data += ";\n"
-                data += "@" + root_data
+                data += root_data
                 data += ";\n"
         except Host.DoesNotExist:
             pass

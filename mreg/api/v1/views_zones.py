@@ -42,15 +42,12 @@ def _update_parent_zone(qs, zonename):
     """Try to figure if the zone name is a sub zone, and if so, set
        the parent zone's updated attribute to True to make sure it
        will be in the next zonefile export."""
-    splitted = zonename.split(".")[1:]
-    names = set(qs.values_list('name', flat=True))
-    for i in range(len(splitted)):
-        name = ".".join(splitted[i:])
-        if name in names:
-            zone = qs.get(name=name)
-            zone.updated = True
-            zone.save()
-            break
+    from django.db.models.functions import Length
+
+    zone = qs.filter(name__in=ForwardZone.suffixes(zonename)[1:]).order_by(Length("name").desc()).first()
+    if zone:
+        zone.updated = True
+        zone.save(update_fields=["updated", "updated_at"])
 
 
 def _validate_nameservers(names):
@@ -364,15 +361,11 @@ def forward_zone_by_hostname(request, *args, **kwargs):
     Note the hostname does not need to exist as a Host.
     """
     hostname = kwargs['hostname'].lower()
-    zone = ForwardZone.get_zone_by_hostname(hostname)
+    zone, delegation = ForwardZone.resolve_hostname(hostname)
     if zone is None:
         raise Http404
-    if zone.name != hostname and zone.delegations.exists():
-        for delegation in zone.delegations.all():
-            if hostname == delegation.name or hostname.endswith(f".{delegation.name}"):
-                serializer = ForwardZoneDelegationSerializer(delegation)
-                ret = {"delegation": serializer.data}
-                return Response(ret, status=status.HTTP_200_OK)
+    if delegation:
+        return Response({"delegation": ForwardZoneDelegationSerializer(delegation).data})
     serializer = ForwardZoneSerializer(zone)
     ret = {"zone": serializer.data}
     return Response(ret, status=status.HTTP_200_OK)
