@@ -581,14 +581,11 @@ class NetworkExcludedRangeSerializer(ValidationMixin, serializers.ModelSerialize
             if ip not in network_obj.network:
                 raise serializers.ValidationError(
                     f"IP {ip} is not contained in {network_obj.network}")
-        for existing in network_obj.excluded_ranges.all():
-            if start_ip <= ipaddress.ip_address(existing.start_ip) <= end_ip or \
-              start_ip <= ipaddress.ip_address(existing.end_ip) <= end_ip:
-                if hasattr(self.instance, 'pk'):
-                    if existing == self.instance:
-                        continue
-                raise serializers.ValidationError(
-                        f"Request overlaps with existing: {existing}")
+        overlaps = network_obj.excluded_ranges.filter(start_ip__lte=str(end_ip), end_ip__gte=str(start_ip))
+        if self.instance:
+            overlaps = overlaps.exclude(pk=self.instance.pk)
+        if existing := overlaps.first():
+            raise serializers.ValidationError(f"Request overlaps with existing: {existing}")
         return data
 
 

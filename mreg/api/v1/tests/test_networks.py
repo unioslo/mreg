@@ -579,6 +579,7 @@ class NetworkExcludedRanges(MregAPITestCase):
         _test(self.network6, '2001:db8::8', '2001:db8::10')
         _test(self.network6, '2001:db8::201', '2001:db8::202')
         # Overlapping
+        _test(self.network4, '10.0.0.25', '10.0.0.30')
         _test(self.network4, '10.0.0.8', '10.0.0.250')
         _test(self.network6, '2001:db8::8', '2001:db8::250')
 

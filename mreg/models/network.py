@@ -48,6 +48,7 @@ class Network(BaseModel):
         else:
             network = self.network
 
+        self.network = network
         if self.reserved > network.num_addresses:
             self.reserved = network.num_addresses
 
@@ -83,35 +84,30 @@ class Network(BaseModel):
             excluded.append((start_ip, end_ip))
         return excluded
 
-    def get_unused_ipaddresses(self, max=MAX_UNUSED_LIST):
-        """
-        Returns which ipaddresses on the network are unused.
-        """
-        network_ips = []
-        used_or_reserved = self.used_addresses | self.get_reserved_ipaddresses()
-        excluded = self.get_excluded_ranges_start_end()
-        # Getting all available IPs for a ipv6 prefix can easily cause
-        # the webserver to hang due to lots and lots of IPs. Instead limit
-        # to the first MAX_UNUSED_LIST hosts.
-        found = 0
-        ip = next(self.network.hosts())
-        while ip in self.network:
-            if ip in used_or_reserved:
-                ip += 1
-                continue
-            was_excluded = False
-            for start_ip, end_ip in excluded:
-                if ip >= start_ip and ip <= end_ip:
-                    ip = end_ip + 1
-                    was_excluded = True
-            if was_excluded:
-                continue
-            network_ips.append(ip)
-            found += 1
-            if found == max:
+    def _free_spans(self):
+        """Yield half-open integer ranges, coalescing exclusions and occupied addresses."""
+        taken = [(int(start), int(end)) for start, end in self.get_excluded_ranges_start_end()]
+        taken.extend((int(ip), int(ip)) for ip in self.used_addresses | self.get_reserved_ipaddresses())
+        cursor = int(self.network.network_address)
+        stop = int(self.network.broadcast_address) + 1
+        for start, end in sorted(taken):
+            if start >= stop:
                 break
-            ip += 1
-        return set(network_ips)
+            if cursor < start:
+                yield cursor, start
+            cursor = max(cursor, end + 1)
+        if cursor < stop:
+            yield cursor, stop
+
+    def get_unused_ipaddresses(self, max=MAX_UNUSED_LIST):
+        """Return at most max free addresses without expanding large IPv6 spans."""
+        address = type(self.network.network_address)
+        result = set()
+        for start, end in self._free_spans():
+            result.update(address(i) for i in range(start, min(end, start + max - len(result))))
+            if len(result) >= max:
+                break
+        return result
 
     def __used(self, model):
         from_ip = str(self.network.network_address)
@@ -162,18 +158,7 @@ class Network(BaseModel):
 
     @property
     def unused_count(self):
-        """
-        Returns the number of unused ipaddresses on the network.
-        """
-        # start with the number of all adresses defined by the CIDR
-        result = self.network.num_addresses
-        # subtract excluded ranges
-        for i in self.excluded_ranges.all():
-            result -= i.num_addresses()
-        # subtract used and reserved addresses
-        used_or_reserved = self.used_addresses | self.get_reserved_ipaddresses()
-        result -= len(used_or_reserved)
-        return result
+        return sum(end - start for start, end in self._free_spans())
 
     def get_first_unused(self):
         """
