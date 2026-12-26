@@ -208,7 +208,6 @@ By default, the dotenv file is expected to be located at the project root with t
 | `MREG_LOG_FILE_NAME` | `logs/app.log` | Log file path |
 | `MREG_LOG_FILE_SIZE` | `52428800` | Max log file size in bytes (50 MB) |
 | `MREG_LOG_FILE_COUNT` | `10` | Number of log files to keep |
-| `MREG_LOGGING_MAX_BODY_LENGTH` | `3000` | Max request/response body length to log |
 | `MREG_REQUESTS_THRESHOLD_SLOW` | `1000` | Slow request threshold (ms) |
 | `MREG_REQUESTS_LOG_LEVEL_SLOW` | `WARNING` | Log level for slow requests |
 | `MREG_REQUESTS_THRESHOLD_VERY_SLOW` | `5000` | Very slow request threshold (ms) |

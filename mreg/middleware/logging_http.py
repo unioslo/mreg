@@ -7,7 +7,6 @@ from typing import Callable, cast
 
 import structlog
 import sentry_sdk
-import traceback
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 
@@ -20,6 +19,17 @@ LOGMAP = {
     "INFO": logging.INFO,
     "DEBUG": logging.DEBUG,
 }
+
+
+def _scrub_http_event(event, hint):
+    """Keep traceback locations without raw input, breadcrumbs or local values."""
+    for key in ("request", "breadcrumbs", "extra", "user", "logentry", "message"):
+        event.pop(key, None)
+    for item in event.get("exception", {}).get("values", ()):
+        item.pop("value", None)
+        for frame in item.get("stacktrace", {}).get("frames", ()):
+            frame.pop("vars", None)
+    return event
 
 
 class LoggingMiddleware:
@@ -45,36 +55,20 @@ class LoggingMiddleware:
         """
         start_time = int(time.time())
 
-        self.log_request(request)
- 
         try:
-            response = self.get_response(request)
-        except Exception as e:
-            self.log_exception(request, e, start_time)
-            raise
-
-        self.log_response(request, response, start_time)
-        return response
-
-    def _get_body(self, request: HttpRequest) -> str:
-        """Get the request body as a string, or '<Binary Data>' if it's binary.
-
-        We currently do not support multipart/form-data requests.
-        """
-        if request.POST:
-            return request.POST.dict()
-
-        try:
-            body = request.body.decode("utf-8")
-        except UnicodeDecodeError:
-            return "<Binary Data>"
-
-        # Try to remove the content-type line and leading line breaks
-        body = body.split("\n", 1)[-1]  # Removes the first line
-        body = body.lstrip()  # Removes leading line breaks
-
-        # Limit the size of the body logged
-        return body[: settings.LOGGING_MAX_BODY_LENGTH]
+            self.log_request(request)
+            try:
+                response = self.get_response(request)
+            except Exception as exc:
+                try:
+                    self.log_exception(request, exc, start_time)
+                except Exception:
+                    # A telemetry failure must never replace the application exception.
+                    pass
+                raise
+            return self.log_response(request, response, start_time)
+        finally:
+            structlog.contextvars.clear_contextvars()
 
     def _get_request_header(
         self, request: HttpRequest, header_key: str, meta_key: str
@@ -106,20 +100,11 @@ class LoggingMiddleware:
         else:
             proxy_ip = ""
 
-        user_agent = self._get_request_header(request, "user-agent", "HTTP_USER_AGENT")
-
-        # Size of request
-        request_size = len(request.body)
-
         mreg_logger.bind(
             method=request.method,
             remote_ip=remote_ip,
             proxy_ip=proxy_ip,
-            user_agent=user_agent,
-            path=request.path_info,
-            query_string=request.META.get("QUERY_STRING"),
-            request_size=request_size,
-            content=self._get_body(request),
+            request_size=request.META.get("CONTENT_LENGTH"),
         ).info("request")
 
     def log_response(
@@ -150,23 +135,13 @@ class LoggingMiddleware:
             extra_data["slow_response"] = True
             log_level = LOGMAP[settings.REQUESTS_LOG_LEVEL_SLOW.upper()]
 
-        content = ""
-        if "application/json" in response.headers.get("Content-Type", ""):
-            content = response.content.decode("utf-8")
-
-        username = request.user.username
-
-        user_agent = self._get_request_header(request, "user-agent", "HTTP_USER_AGENT")
-
         mreg_logger.bind(
-            user=username,
+            user=getattr(getattr(request, "user", None), "username", None),
             method=request.method,
-            user_agent=user_agent,
             status_code=status_code,
             status_label=status_label,
-            path=request.path_info,
-            query_string=request.META.get("QUERY_STRING"),  
-            content=content,
+            route=getattr(getattr(request, "resolver_match", None), "view_name", None),
+            response_size=response.get("Content-Length"),
             **extra_data,
             run_time_ms=round(run_time_ms, 2),
         ).log(log_level, "response")
@@ -176,8 +151,6 @@ class LoggingMiddleware:
         if "correlation_id" in contextvars:
             response["X-Correlation-ID"] = contextvars["correlation_id"]
 
-        structlog.contextvars.clear_contextvars()
-
         return response
 
     def log_exception(self, request: HttpRequest, exception: Exception, start_time: float) -> None:
@@ -185,38 +158,14 @@ class LoggingMiddleware:
         end_time = time.time()
         run_time_ms = (end_time - start_time) * 1000
 
-        stack_trace = traceback.format_exc()
-
-        username = getattr(request.user, 'username', 'AnonymousUser')
-        user_agent = self._get_request_header(request, "user-agent", "HTTP_USER_AGENT")
-
-        # Log the exception with stack trace
-        mreg_logger.bind(
-            user=username,
-            method=request.method,
-            user_agent=user_agent,
-            path=request.path_info,
-            query_string=request.META.get("QUERY_STRING"),
-            run_time_ms=round(run_time_ms, 2),
-        ).error(
-            "Unhandled exception occurred",
-            exception_string=str(exception),
-            exception_type=type(exception).__name__,
-            stack_trace=stack_trace,
-        )
-
-        # Capture the exception with Sentry and add context
+        context = {
+            "method": request.method,
+            "route": getattr(getattr(request, "resolver_match", None), "view_name", None),
+            "run_time_ms": round(run_time_ms, 2),
+            "exception_type": type(exception).__name__,
+        }
+        mreg_logger.bind(**context).error("Unhandled exception occurred")
         with sentry_sdk.new_scope() as scope:
-            scope.set_user({"username": username})
-            scope.set_extra("method", request.method)
-            scope.set_extra("user_agent", user_agent)
-            scope.set_extra("path", request.path_info)
-            scope.set_extra("query_string", request.META.get("QUERY_STRING"))
-            scope.set_extra("run_time_ms", round(run_time_ms, 2))
-            scope.set_extra("exception_string", str(exception))
-            scope.set_extra("stack_trace", stack_trace)
-
-            scope.set_extra("request_body", self._get_body(request))
-
-            # Capture the exception
+            scope.add_event_processor(_scrub_http_event)
+            scope.set_context("http", context)
             sentry_sdk.capture_exception(exception)

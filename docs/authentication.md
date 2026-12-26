@@ -339,3 +339,10 @@ References: [Keycloak endpoints](https://www.keycloak.org/securing-apps/oidc-lay
 [audience configuration](https://www.keycloak.org/docs/latest/server_admin/#_audience),
 [LDAP user population](https://django-auth-ldap.readthedocs.io/en/stable/users.html),
 [PyJWT validation](https://pyjwt.readthedocs.io/en/stable/api.html).
+
+## Request diagnostics
+
+HTTP logs include request IDs, route names, response status and elapsed time.
+The middleware never records bodies or query strings. Keep them out of reverse
+proxy access logs and any independently configured error reporting integrations
+as well. Review retention and rotate credentials if older logs contain them.

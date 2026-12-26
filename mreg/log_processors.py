@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from typing import Any
-import re
 
 from rich.console import Console
 from rich.text import Text
@@ -26,32 +25,14 @@ def filter_sensitive_data(_: Any, __: Any, event_dict: EventDict) -> EventDict:
 
     :returns: Event dictionary with sensitive data filtered.
     """
-    LOGIN_PATH = "/api/token-auth/"
-
     if "model" in event_dict and event_dict["model"] in ["ExpiringToken", "Session"]:
         clean_token = _replace_token(event_dict["_str"])
         event_dict["_str"] = clean_token
         event_dict["id"] = clean_token
 
-    is_login_event = (
-        "path" in event_dict
-        and event_dict["path"] == LOGIN_PATH
-        and "method" in event_dict
-        and event_dict["method"] == "POST"
-    )
-
-    if is_login_event:
-        content: str = event_dict["content"]
-        event: str = event_dict["event"]
-
-        if event == "request" and "password" in content:
-            if isinstance(event_dict["content"],dict):
-                event_dict["content"]["password"] = '...'
-            elif isinstance(event_dict["content"], str):
-                event_dict["content"] = re.sub(r'"password"\s*:\s*".*?"', '"password":"..."', event_dict["content"])
-        elif event == "response" and "token" in content:
-            token = content.split('"token":"')[1].split('"')[0]
-            event_dict["content"] = content.replace(token, _replace_token(token))
+    if event_dict.get("event") in {"request", "response"}:
+        for key in ("content", "query_string", "request_body"):
+            event_dict.pop(key, None)
 
     return event_dict
 
