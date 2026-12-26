@@ -253,7 +253,7 @@ class Host(ForwardZoneMember):
         self,
         community: Union[Community, str],
         ip: Optional[Union['Ipaddress', str]] = None
-    ) -> None:
+    ) -> str:
         """
         Adds this host to the given community.
         
@@ -295,13 +295,14 @@ class Host(ForwardZoneMember):
             ipaddress=resolved_ip,
             community=resolved_comm
         )
+        return str(resolved_ip.ipaddress)
 
     @transaction.atomic
     def remove_from_community(
         self,
         community: Union[Community, str],
         ip: Optional[Union['Ipaddress', str]] = None
-    ) -> None:
+    ) -> str:
         """
         Removes this host's mapping to the specified community.
 
@@ -322,14 +323,15 @@ class Host(ForwardZoneMember):
     
             # Consume queryset generator to ensure check and delete operations are
             # performed on the same objects, avoiding read/write race conditions.
-            mappings = list(mappings[:2])
+            mappings = list(mappings.select_for_update().select_related("ipaddress")[:2])
             if not mappings:
                 raise NotAcceptable("No community mapping exists for this host with the specified criteria.")
             if len(mappings) > 1:
                 raise NotAcceptable("Multiple IP addresses are mapped to this community; please specify one.")
 
+            address = str(mappings[0].ipaddress.ipaddress)
             mappings[0].delete()
-            return
+            return address
 
         resolved_ip, resolved_comm = self._resolve_community_mapping(community, resolved_ip)
         mapping = HostCommunityMapping.objects.filter(
@@ -337,10 +339,9 @@ class Host(ForwardZoneMember):
             ipaddress=resolved_ip,
             community=resolved_comm
         )
-        if mapping.exists():
-            mapping.delete()
-        else:
+        if not mapping.delete()[0]:
             raise NotAcceptable("No community mapping exists for this host with the specified criteria.")
+        return str(resolved_ip.ipaddress)
 
 class Ipaddress(BaseModel):
     host = models.ForeignKey(

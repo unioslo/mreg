@@ -1167,6 +1167,10 @@ class APIHostsTestCase(MregAPITestCase):
         self.assertIn('new1@example.com', result['added'])
         self.assertIn('new2@example.com', result['added'])
         
+        from mreg.models.base import History
+        entry = History.objects.get(model_id=self.host_one.pk, model="HostContact", action="add")
+        self.assertEqual(entry.data["emails"], data["emails"])
+
         # Verify contacts were added (existing should still be there)
         host_data = self.assert_get('/hosts/%s' % self.host_one.name).json()
         self.assertEqual(len(host_data['contacts']), 3)

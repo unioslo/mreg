@@ -10,34 +10,17 @@ from mreg.api.permissions import IsGrantedNetGroupRegexPermission, IsSuperOrNetw
 from mreg.api.v1.endpoints import URL
 from mreg.api.v1.filters import CommunityFilterSet, HostFilterSet, NetworkPolicyAttributeFilterSet, NetworkPolicyFilterSet
 from mreg.api.v1.serializers import CommunitySerializer, HostSerializer, NetworkPolicyAttributeSerializer, NetworkPolicySerializer
-from mreg.api.v1.views import HistoryLog, JSONContentTypeMixin, _host_prefetcher
+from mreg.api.v1.history import HistoryLog, record_host_membership
+from mreg.api.v1.views import JSONContentTypeMixin, _host_prefetcher
 from mreg.models.host import Host, Ipaddress
 from mreg.models.network import Network
-from mreg.models.network_policy import Community, HostCommunityMapping, NetworkPolicy, NetworkPolicyAttribute
+from mreg.models.network_policy import Community, NetworkPolicy, NetworkPolicyAttribute
 
 
 class CommunityLogMixin(HistoryLog):
     log_resource = "community"
     model = Community
     foreign_key_name = "community"
-
-    @staticmethod
-    def manipulate_data(action, serializer, data, orig_data):
-        """Manipulate the data for the history log."""
-        pass
-
-
-class HostCommunityMappingLogMixin(HistoryLog):
-    log_resource = "community"
-    model = HostCommunityMapping
-    foreign_key_name = "host"
-
-    @staticmethod
-    def manipulate_data(action, serializer, data, orig_data):
-        """Manipulate the data for the history log."""
-        pass  # pragma: no cover
-        # Not covered: Empty implementation required by HistoryLog parent class.
-        # No data manipulation needed for host-community mapping history.
 
 
 class NetworkPolicyList(JSONContentTypeMixin, generics.ListCreateAPIView):
@@ -186,7 +169,7 @@ class NetworkCommunityDetail(JSONContentTypeMixin, CommunityLogMixin, generics.R
         return obj
 
 
-class HostInCommunityMixin(JSONContentTypeMixin, HostCommunityMappingLogMixin):
+class HostInCommunityMixin(JSONContentTypeMixin):
     def get_policy_and_community(self):
         network = self.kwargs.get("network")  # type: ignore
         cpk = self.kwargs.get("cpk")  # type: ignore
@@ -221,6 +204,7 @@ class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView)
             queryset=_host_prefetcher(Host.objects.filter(communities__in=[community]).order_by("id").distinct()),
         ).qs
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         network, community = self.get_policy_and_community()
         host_id = request.data.get("id")
@@ -246,7 +230,8 @@ class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView)
             # Ensure host exists. If not, an appropriate 404 is raised.
             host = generics.get_object_or_404(Host, pk=host_id)
 
-        host.add_to_community(community, ipaddress)
+        address = host.add_to_community(community, ipaddress)
+        record_host_membership(request.user, host, "HostCommunityMapping", "add", community=community.pk, ipaddress=address)
 
         location = request.build_absolute_uri(
             reverse(
@@ -288,10 +273,11 @@ class NetworkCommunityHostDetail(HostInCommunityMixin, generics.RetrieveDestroyA
         obj = generics.get_object_or_404(queryset, pk=host_id)
         return obj
 
+    @transaction.atomic
     def delete(self, request, *args, **kwargs):
         host = self.get_object()
         _, community = self.get_policy_and_community()
         ipaddress = request.data.get("ipaddress")
-        host.remove_from_community(community, ipaddress)
-        host.save()
+        address = host.remove_from_community(community, ipaddress)
+        record_host_membership(request.user, host, "HostCommunityMapping", "remove", community=community.pk, ipaddress=address)
         return response.Response(status=status.HTTP_204_NO_CONTENT)
