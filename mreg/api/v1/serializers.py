@@ -2,7 +2,8 @@ import ipaddress
 
 from django.contrib.auth.models import Group
 from django.utils import timezone
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from psycopg.errors import UniqueViolation
 from django.conf import settings
 
 from rest_framework import serializers
@@ -134,6 +135,23 @@ class MacAddressSerializerField(serializers.CharField):
 
 
 class IpaddressSerializer(ValidationMixin, serializers.ModelSerializer):
+    duplicate_error = {"ipaddress": "This IP address is already assigned to this host."}
+
+    def save(self, **kwargs):
+        ip = self.validated_data.get("ipaddress") or getattr(self.instance, "ipaddress", None)
+        host = self.validated_data.get("host") or getattr(self.instance, "host", None)
+        try:
+            with transaction.atomic():
+                if "ipaddress" in self.validated_data:
+                    # Automatic allocation takes this lock before picking a free address.
+                    Network.objects.select_for_update().filter(network__net_contains_or_equals=ip).only("pk").first()
+                return super().save(**kwargs)
+        except IntegrityError as exc:
+            if isinstance(exc.__cause__, UniqueViolation) and exc.__cause__.diag.table_name == Ipaddress._meta.db_table:
+                if Ipaddress.objects.filter(host=host, ipaddress=ip).exclude(pk=getattr(self.instance, "pk", None)).exists():
+                    raise serializers.ValidationError(self.duplicate_error) from exc
+            raise
+
     macaddress = MacAddressSerializerField(required=False, allow_blank=True)
 
     class Meta:
@@ -191,9 +209,7 @@ class IpaddressSerializer(ValidationMixin, serializers.ModelSerializer):
             if self.instance:
                 qs = qs.exclude(pk=self.instance.pk)
             if qs.exists():
-                raise serializers.ValidationError({
-                    'ipaddress': 'This IP address is already assigned to this host.'
-                })
+                raise serializers.ValidationError(self.duplicate_error)
         mac = data.get('macaddress')
         if mac is None and self.instance and self.instance.macaddress:
             mac = self.instance.macaddress
