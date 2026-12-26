@@ -106,3 +106,15 @@ class OpenAPISchemaTest(SimpleTestCase):
         path = "networks/{network}/communities/{cpk}/hosts/"
         self.assertEqual(fields(path, "post"), {"id", "ipaddress"})
         self.assertEqual(fields(path + "{hostpk}", "delete"), {"ipaddress"})
+
+    def test_navigation_and_examples(self):
+        paths = self.schema["paths"]
+        listing = paths["/api/v1/hosts/"]["get"]
+        self.assertEqual(listing["tags"], ["Hosts"])
+        self.assertEqual(listing["summary"], "List hosts")
+        self.assertEqual(listing["parameters"][0]["name"], "ip_range")
+        self.assertGreater(len(listing["parameters"]), 200)
+        for actions in paths.values():
+            for operation in actions.values():
+                self.assertTrue(operation["summary"])
+                self.assertNotIn("A view mixin", operation.get("description", ""))
