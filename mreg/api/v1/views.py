@@ -28,7 +28,7 @@ from mreg.mixins import LowerCaseLookupMixin
 from mreg.models.base import History, NameServer
 from mreg.models.host import Host, Ipaddress, PtrOverride
 from mreg.models.network import NetGroupRegexPermission, Network, NetworkExcludedRange
-from mreg.models.network_policy import Community, HostCommunityMapping, NetworkPolicy
+from mreg.models.network_policy import Community, HostCommunityMapping
 from mreg.models.resource_records import Cname, Hinfo, Loc, Mx, Naptr, Srv, Sshfp, Txt
 from mreg.types import IPAllocationMethod
 
@@ -70,6 +70,7 @@ from .serializers import (
     NetGroupRegexPermissionSerializer,
     NetworkExcludedRangeSerializer,
     NetworkSerializer,
+    NetworkPatchSerializer,
     PtrOverrideSerializer,
     SrvSerializer,
     SshfpSerializer,
@@ -962,26 +963,19 @@ class NetworkDetail(MregRetrieveUpdateDestroyAPIView):
     lookup_field = "network"
     location_lookup_safe = "/:"
 
+    def get_serializer_class(self):
+        return NetworkPatchSerializer if self.request.method == "PATCH" else NetworkSerializer
+
+    @transaction.atomic
     def patch(self, request, *args, **kwargs):
-        network = self.get_object()
         if "network" in request.data:
-            _overlap_check(request.data["network"], exclude=network)
-
-        if "policy" in request.data:
-            policy_id = request.data.pop("policy")
-            if policy_id is None:
-                network.policy = None
-            else:
-                try:
-                    policy = NetworkPolicy.objects.get(id=policy_id)
-                except NetworkPolicy.DoesNotExist:
-                    raise NotFound("No such policy")
-                policy.can_be_used_with_communities_or_raise()
-                network.policy = policy
-
-            network.save()
-
-        return super().patch(request, *args, **kwargs)
+            _overlap_check(request.data["network"], exclude=self.get_object())
+        try:
+            return super().patch(request, *args, **kwargs)
+        except ValidationError as exc:
+            if isinstance(exc.detail, dict) and exc.get_codes().get("policy") == ["does_not_exist"]:
+                raise NotFound("No such policy") from exc
+            raise
 
     def delete(self, request, *args, **kwargs):
         network = self.get_object()
