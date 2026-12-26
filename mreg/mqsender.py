@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import pika
 from django.conf import settings
+from django.db import transaction
 from pika.exceptions import (AMQPConnectionError, ConnectionClosedByBroker,
                              StreamLostError)
 
@@ -36,6 +37,12 @@ class MQSender:
             if key not in config:
                 raise ValueError(f'MQ_CONFIG must contain the key {key}')
 
+
+    @classmethod
+    def after_commit(cls, obj, routing_key):
+        # Snapshot the event before the model instance can change or be deleted.
+        event = obj.copy()
+        transaction.on_commit(lambda: cls().send_event(event, routing_key), robust=True)
 
     def send_event(self, obj, routing_key):
         config = getattr(settings, 'MQ_CONFIG', None)

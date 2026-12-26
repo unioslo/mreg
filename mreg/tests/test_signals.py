@@ -35,6 +35,24 @@ from mreg.signals import (
 
 
 class SignalsTest(TestCase):
+    def test_only_committed_binding_changes_are_published(self):
+        from django.db import transaction
+
+        host = Host.objects.create(name="test.example.org")
+        ip = Ipaddress.objects.create(host=host, ipaddress="192.0.2.6")
+        with mock.patch.object(MQSender, "send_event") as send:
+            with self.captureOnCommitCallbacks(execute=True):
+                with transaction.atomic():
+                    Host.objects.create(name="rolled-back.example.org")
+                    transaction.set_rollback(True)
+                ip.macaddress = "00:11:22:33:44:55"
+                ip.save()
+                ip.ipaddress = "192.0.2.7"
+                ip.save()
+                send.assert_not_called()
+            self.assertEqual([call.args[0]["ipaddress"] for call in send.call_args_list], ["192.0.2.6", "192.0.2.7"])
+
+
     def test_identifier_with_and_without_id(self):
         class X:
             def __str__(self):
@@ -180,16 +198,16 @@ class SignalsTest(TestCase):
         capture_old_name(sender=Host, instance=h)
         self.assertIsNotNone(getattr(h, "_old_name", None))
 
-        # patch MQSender.send_event
-        with mock.patch.object(MQSender, "send_event") as mock_send:
-            send_event_host_created(sender=Host, instance=h, created=True)
-            mock_send.assert_called()
-            send_event_ip_added_to_host(sender=Ipaddress, instance=Ipaddress.objects.create(host=h, ipaddress="2.2.2.2"), created=True)  # type: ignore[attr-defined]
-            mock_send.assert_called()
-            send_event_ip_removed_from_host(sender=Ipaddress, instance=Ipaddress.objects.create(host=h, ipaddress="3.3.3.3"))  # type: ignore[attr-defined]
-            mock_send.assert_called()
-            send_event_host_removed(sender=Host, instance=h)
-            mock_send.assert_called()
+        with mock.patch.object(MQSender, "send_event") as send:
+            with self.captureOnCommitCallbacks(execute=True):
+                send_event_host_created(sender=Host, instance=h, created=True)
+                ip = Ipaddress(host=h, ipaddress="2.2.2.2")
+                send_event_ip_added_to_host(sender=Ipaddress, instance=ip, created=True)
+                send_event_ip_removed_from_host(sender=Ipaddress, instance=ip)
+                send_event_host_removed(sender=Host, instance=h)
+                send.assert_not_called()
+            self.assertEqual([call.args[0]["action"] for call in send.call_args_list],
+                             ["host_created", "add_ip_to_host", "remove_ip_from_host", "host_removed"])
 
         # logging
         with mock.patch.object(object_log, "info") as mock_info:

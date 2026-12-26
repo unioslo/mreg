@@ -102,7 +102,8 @@ def updated_ipaddress_fix_ptroverride(
                 _signal_host_history(host, "create", "PtrOverride", data)
 
     if instance.id:
-        oldinstance = Ipaddress.objects.get(id=instance.id)
+        oldinstance = Ipaddress.objects.select_related("host").get(id=instance.id)
+        instance._previous_binding = (oldinstance.host.name, oldinstance.ipaddress)
         if oldinstance.ipaddress != instance.ipaddress:
             data = {"ipaddress": oldinstance.ipaddress}
             qs = PtrOverride.objects.filter(host=instance.host, **data)
@@ -358,17 +359,22 @@ def send_event_ip_removed_from_host(sender, instance, **kwargs):
         "ipaddress": instance.ipaddress,
         "action": "remove_ip_from_host",
     }
-    MQSender().send_event(obj, "host.ipaddress")
+    MQSender.after_commit(obj, "host.ipaddress")
 
 
 @receiver(post_save, sender=Ipaddress)
 def send_event_ip_added_to_host(sender, instance, created, **kwargs):
+    if not created:
+        old = getattr(instance, "_previous_binding", None)
+        if not old or old == (instance.host.name, instance.ipaddress):
+            return
+        MQSender.after_commit({"host": old[0], "ipaddress": old[1], "action": "remove_ip_from_host"}, "host.ipaddress")
     obj = {
         "host": instance.host.name,
         "ipaddress": instance.ipaddress,
         "action": "add_ip_to_host",
     }
-    MQSender().send_event(obj, "host.ipaddress")
+    MQSender.after_commit(obj, "host.ipaddress")
 
 
 # In case of host rename, we need to know the old name, so we
@@ -398,7 +404,7 @@ def send_event_host_created(sender, instance, created, **kwargs):
             "host": instance.name,
             "action": "host_created",
         }
-        MQSender().send_event(obj, "host")
+        MQSender.after_commit(obj, "host")
     else:
         # There are situations in Django where singals do not
         # complete correctly, or pre_save isn't triggered at
@@ -420,7 +426,7 @@ def send_event_host_created(sender, instance, created, **kwargs):
                 "host": instance.name,
                 "action": "host_updated",
             }
-        MQSender().send_event(obj, "host")
+        MQSender.after_commit(obj, "host")
 
 
 @receiver(post_delete, sender=Host)
@@ -429,7 +435,7 @@ def send_event_host_removed(sender, instance, **kwargs):
         "host": instance.name,
         "action": "host_removed",
     }
-    MQSender().send_event(obj, "host")
+    MQSender.after_commit(obj, "host")
 
 
 @receiver(m2m_changed, sender=Host.contacts.through)
