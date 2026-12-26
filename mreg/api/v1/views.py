@@ -998,6 +998,17 @@ class NetworkExcludedRangeList(MregListCreateAPIView):
     serializer_class = NetworkExcludedRangeSerializer
     permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
 
+    def create(self, request, *args, **kwargs):
+        network = get_object_or_404(Network, network=self.kwargs["network"])
+        if "network" in request.data and str(request.data["network"]) != str(network.pk):
+            raise ValidationError({"network": "Network must match the URL."})
+        data = request.data.copy()
+        data["network"] = network.pk
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        return created_response(request, serializer, serializer.instance.pk)
+
     def get_queryset(self):
         """
         Applies filtering to the queryset

@@ -555,6 +555,8 @@ class NetworkExcludedRangeSerializer(ValidationMixin, serializers.ModelSerialize
         start_ip = _get_ip('start_ip')
         end_ip = _get_ip('end_ip')
         network_obj = data.get('network') or self.instance.network
+        if self.instance and network_obj != self.instance.network:
+            raise serializers.ValidationError({"network": "Cannot move an exclusion between networks."})
         if start_ip > end_ip:
             raise serializers.ValidationError(
                 f"start_ip {start_ip} larger than end_ip {end_ip}")

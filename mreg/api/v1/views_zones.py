@@ -262,7 +262,7 @@ class ZoneDelegationDetail(LowerCaseLookupMixin, MregRetrieveUpdateDestroyAPIVie
     def get_queryset(self):
         parentname = self.kwargs['name']
         self.parentzone = get_object_or_404(self.model, name=parentname)
-        return super().get_queryset()
+        return super().get_queryset().filter(zone=self.parentzone)
 
     def get_object(self):
         query = self.kwargs[self.lookup_field]
@@ -275,16 +275,17 @@ class ZoneDelegationDetail(LowerCaseLookupMixin, MregRetrieveUpdateDestroyAPIVie
         serializer = self.get_serializer(zone)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def patch(self, request, *args, **kwargs):
         if "comment" in request.data and len(request.data) == 1:
-            # Also update the parent zone's updated attribute
-            self.get_queryset()
+            response = super().patch(request, *args, **kwargs)
             self.parentzone.updated = True
-            self.parentzone.save()
-            return super().patch(request, *args, **kwargs)
+            self.parentzone.save(update_fields=["updated", "updated_at"])
+            return response
         else:
             raise ValidationError('Only allowed to change comment')
 
+    @transaction.atomic
     def delete(self, request, *args, **kwargs):
         zone = self.get_object()
         zone.remove_nameservers()
