@@ -160,3 +160,21 @@ class HostQueryProfileTestCase(MregAPITestCase):
         self.assertEqual(json.loads(result["data"]), entry.data)
         self.assertTrue(result["data"].startswith('{"current_data": {"id": '))
         self.assertNotIn("data_v1", result)
+
+    def test_related_collection_query_counts(self):
+        from hostpolicy.models import HostPolicyAtom
+        from mreg.models.network_policy import NetworkPolicy, NetworkPolicyAttribute, NetworkPolicyAttributeValue
+
+        policy = NetworkPolicy.objects.create(name="profile")
+        attribute = NetworkPolicyAttribute.objects.create(name="test")
+        NetworkPolicyAttributeValue.objects.create(attribute=attribute, policy=policy, value=True)
+        Network.objects.update(policy=policy)
+        for i in range(5):
+            HostGroup.objects.create(name=f"group{i}")
+            role = HostPolicyRole.objects.create(name=f"role{i}")
+            role.atoms.add(HostPolicyAtom.objects.create(name=f"atom{i}"))
+        for path in ("hostgroups/", "hostpolicy/roles/", "hostpolicy/atoms/", "bacnet/ids/", "networks/"):
+            with self.subTest(path=path):
+                small = self._count_get(path + "?page_size=1", expected_results=1)
+                large = self._count_get(path + "?page_size=5", expected_results=2 if path == "networks/" else 5)
+                self.assertLessEqual(large, small)

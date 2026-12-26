@@ -15,7 +15,7 @@ from .filters import BACnetIDFilterSet
 
 
 class BACnetIDList(MregPermissionsListCreateAPIView):
-    queryset = BACnetID.objects.order_by("id")
+    queryset = BACnetID.objects.select_related("host").order_by("id")
     serializer_class = serializers.BACnetIDSerializer
     permission_classes = (IsGrantedNetGroupRegexPermission,)
     lookup_field = "id"
