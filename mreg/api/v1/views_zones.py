@@ -335,7 +335,7 @@ class ZoneNameServerDetail(MregRetrieveUpdateDestroyAPIView):
         zone.update_nameservers(nameservers)
         zone.primary_ns = nameservers[0]
         zone.updated = True
-        self.perform_update(zone)
+        zone.save()
         location = encode_location_path(request.path)
         return Response(status=status.HTTP_204_NO_CONTENT, headers={'Location': location})
 
