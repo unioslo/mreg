@@ -405,6 +405,7 @@ class HostList(HostPermissionsListCreateAPIView):
     def get_queryset(self):
         return _host_prefetcher(super().get_queryset())
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         """Create a host, optionally with an IP address."""
         community = None
@@ -446,7 +447,7 @@ class HostList(HostPermissionsListCreateAPIView):
             except ValueError as error:
                 raise ValidationError({"network": str(error)})
 
-            network = Network.objects.filter(network=network_key).first()
+            network = Network.objects.select_for_update().filter(network=network_key).first()
             if not network:
                 raise NotFound("no such network")
 
