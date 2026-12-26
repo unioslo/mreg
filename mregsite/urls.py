@@ -12,8 +12,8 @@ urlpatterns = [
     path('api/v1/', include('mreg.api.v1.urls')),
     path('admin/', admin.site.urls),
     # Schema UIs
-    path('docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger'),
-    path('docs/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
+    path('docs/', SpectacularSwaggerView.as_view(url_name='schema', template_name='mreg/swagger.html'), name='swagger'),
+    path('docs/redoc/', SpectacularRedocView.as_view(url_name='schema', template_name='mreg/redoc.html'), name='redoc'),
     # Download the schema as a file
     path('docs/schema/', SpectacularAPIView.as_view(), name='schema'),
 

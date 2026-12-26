@@ -118,3 +118,9 @@ class OpenAPISchemaTest(SimpleTestCase):
             for operation in actions.values():
                 self.assertTrue(operation["summary"])
                 self.assertNotIn("A view mixin", operation.get("description", ""))
+
+    def test_documentation_uses_local_assets(self):
+        for path in ("/docs/", "/docs/redoc/"):
+            response = self.client.get(path)
+            self.assertContains(response, "/static/mreg/docs.css")
+            self.assertNotContains(response, "fonts.googleapis.com")

@@ -1,0 +1,35 @@
+body {
+    margin: 0;
+    font-family: system-ui, sans-serif;
+}
+#redoc-container h1,
+#redoc-container h1 span,
+.swagger-ui .info .title small pre,
+.swagger-ui .markdown pre,
+.swagger-ui .renderedMarkdown pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#redoc-container h1 span {
+    display: block;
+    font: 500 0.9rem/1.5 system-ui, sans-serif;
+}
+#swagger-ui :focus-visible,
+#redoc-container :focus-visible {
+    outline: 3px solid #2474ae;
+    outline-offset: 2px;
+}
+@media (max-width: 640px) {
+    #swagger-ui .parameters {
+        table-layout: fixed;
+        overflow-wrap: anywhere;
+    }
+    #swagger-ui .parameters th.parameters-col_description {
+        width: 58%;
+    }
+    #swagger-ui .parameters input,
+    #swagger-ui .parameters select {
+        min-width: 0;
+        max-width: 100%;
+    }
+}
