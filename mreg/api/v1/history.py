@@ -26,6 +26,14 @@ class DjangoJSONModelEncoder(DjangoJSONEncoder):
         return super().default(o)
 
 
+def record_host_membership(user, host, relation, action, **changes):
+    """A direct membership edit and its audit record commit together."""
+    History.objects.create(
+        user=user.username, resource="host", name=host.name, model_id=host.pk,
+        model=relation, action=action, data=changes,
+    )
+
+
 class HistoryLog:
     def save_log(self, action, serializer, data, orig_data=None):
         if serializer.Meta.model == self.model:

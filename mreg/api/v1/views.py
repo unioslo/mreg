@@ -51,7 +51,7 @@ from .filters import (
     SshfpFilterSet,
     TxtFilterSet,
 )
-from .history import HistoryLog
+from .history import HistoryLog, record_host_membership
 from .location import location_for
 from .serializers import (
     CnameSerializer,
@@ -590,6 +590,8 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
                 "emails": f"Invalid email address(es): {', '.join(result['invalid'])}",
             })
 
+        if result["added"]:
+            record_host_membership(request.user, host, "HostContact", "add", emails=result["added"])
         response_data = {
             "added": result['added'],
             "already_exists": result['already_exists'],
@@ -610,6 +612,8 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
         if not request.data:
             removed_emails = host.get_contact_emails()
             host.contacts.clear()
+            if removed_emails:
+                record_host_membership(request.user, host, "HostContact", "remove", emails=removed_emails)
             return Response({"removed": removed_emails})
         emails = payload.validated_data["emails"]
 
@@ -624,6 +628,7 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
                 contacts.append(contact)
         if contacts:
             host.contacts.remove(*contacts)
+            record_host_membership(request.user, host, "HostContact", "remove", emails=removed)
 
         response_data = {
             "removed": removed,

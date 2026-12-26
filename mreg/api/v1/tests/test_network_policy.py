@@ -918,6 +918,9 @@ class NetworkPolicyTestCase(ParametrizedTestCase, MregAPITestCase):
         self.assertEqual(HostCommunityMapping.objects.filter(host=host, community=community).count(), 1)
         self.assert_get(url)
 
+        entry = History.objects.get(model_id=host.pk, model="HostCommunityMapping", action="remove")
+        self.assertEqual(entry.data, {"community": community.pk, "ipaddress": str(ip1.ipaddress)})
+
         # Remove ip2 — host fully removed from community
         ret = self.client.delete(url, data={"ipaddress": str(ip2.ipaddress)}, format="json")
         self.assertEqual(ret.status_code, 204)
