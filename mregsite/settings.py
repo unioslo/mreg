@@ -285,11 +285,6 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler"
 }
 
-REST_FRAMEWORK_EXTENSIONS = {
-    "DEFAULT_OBJECT_ETAG_FUNC": "rest_framework_extensions.utils.default_object_etag_func",
-    "DEFAULT_LIST_ETAG_FUNC": "rest_framework_extensions.utils.default_list_etag_func",
-}
-
 SPECTACULAR_SETTINGS = {
     'TITLE': 'MREG API',
     'DESCRIPTION': 'MREG API documentation',
@@ -325,14 +320,6 @@ TXT_AUTO_RECORDS = {
 # }
 
 timestamper = structlog.processors.TimeStamper(fmt="iso")
-# The pre_chain setup here allows us to add support for loggers that aren't
-# using structlog and wrap them semi-nicely into something mostly readable.
-# Disabled for now, but kept here for reference.
-# pre_chain = [
-#    structlog.stdlib.add_log_level,
-#    structlog.stdlib.ExtraAdder(),
-#    timestamper,
-# ]
 
 if TESTING or DEBUG:
     console_processors = [
@@ -360,12 +347,10 @@ logging.config.dictConfig(
                     structlog.stdlib.ProcessorFormatter.remove_processors_meta,
                     structlog.processors.JSONRenderer(),
                 ],
-                #                "foreign_pre_chain": pre_chain,
             },
             "colored": {
                 "()": structlog.stdlib.ProcessorFormatter,
                 "processors": console_processors,
-                #                "foreign_pre_chain": pre_chain,
             },
         },
         "handlers": {

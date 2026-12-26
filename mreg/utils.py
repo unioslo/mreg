@@ -70,8 +70,7 @@ def idna_encode(entry):
     # idna encode each label, and only those who needs it, as
     # e.g. the idna module doesn't like to encode "*".
     for label in entry.split("."):
-        # convert to label.isascii() in python 3.7
-        if not all(ord(char) < 128 for char in label):
+        if not label.isascii():
             label = idna.encode(label).decode('utf-8')
         res.append(label)
     return ".".join(res)
