@@ -1,0 +1,15 @@
+{% extends "admin/base_site.html" %}
+{% load l10n %}
+{% block content %}
+<p>These users will need to sign in again to get a local API token.</p>
+<form method="post">{% csrf_token %}
+  <ul>
+    {% for account in users %}
+      <li>{{ account.username }}<input type="hidden" name="_selected_action" value="{{ account.pk|unlocalize }}"></li>
+    {% endfor %}
+  </ul>
+  <input type="hidden" name="action" value="revoke_tokens">
+  <input type="submit" name="confirm" value="Revoke local tokens">
+  <a href="{% url 'admin:mreg_user_changelist' %}">Cancel</a>
+</form>
+{% endblock %}
