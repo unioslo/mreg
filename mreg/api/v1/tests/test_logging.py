@@ -20,7 +20,7 @@ from mreg.log_processors import (
     filter_sensitive_data,
     reorder_keys_processor,
 )
-from mreg.middleware.logging_http import LoggingMiddleware
+from mreg.middleware.logging_http import LoggingMiddleware, _scrub_http_event
 from mreg.models.base import ExpiringToken
 
 
@@ -50,9 +50,9 @@ class SensitiveDataProcessorTests(SimpleTestCase):
 
         processed = filter_sensitive_data(None, None, event)
 
-        self.assertEqual(processed["content"], '{"username":"alice","password":"..."}')
+        self.assertNotIn("content", processed)
 
-    def test_shortens_token_in_json_response(self):
+    def test_omits_token_response(self):
         token = "abcdefghijklmnopqrstuvwxyz"
         event = {
             "path": "/api/token-auth/",
@@ -63,7 +63,7 @@ class SensitiveDataProcessorTests(SimpleTestCase):
 
         processed = filter_sensitive_data(None, None, event)
 
-        self.assertEqual(processed["content"], '{"token":"abc...xyz"}')
+        self.assertNotIn("content", processed)
 
 
 class LoggingMiddlewareUnitTests(SimpleTestCase):
@@ -84,6 +84,28 @@ class LoggingMiddlewareUnitTests(SimpleTestCase):
         self.assertEqual(logs[-1]["event"], "Unhandled exception occurred")
         self.assertEqual(logs[-1]["exception_type"], "RuntimeError")
         capture_exception.assert_called_once_with(error)
+        self.assertNotIn("response failed", str(logs))
+
+    def test_failure_and_cleanup(self):
+        from structlog.contextvars import get_contextvars
+
+        request = HttpRequest()
+        request.path_info = "/admin/login/"
+        request.META["QUERY_STRING"] = "key=canary"
+        request._body = b"password=canary"
+        middleware = LoggingMiddleware(MagicMock(side_effect=ValueError("canary")))
+        with patch("mreg.middleware.logging_http.sentry_sdk.new_scope", side_effect=RuntimeError), capture_logs() as logs:
+            with self.assertRaisesRegex(ValueError, "canary"):
+                middleware(request)
+        self.assertNotIn("canary", str(logs))
+        self.assertNotIn("request_id", get_contextvars())
+
+    def test_sentry_event_removes_automatic_request_details(self):
+        frame = {"vars": {"body": "canary"}, "function": "view"}
+        value = {"value": "canary", "stacktrace": {"frames": [frame]}}
+        event = {"request": {"data": "canary"}, "exception": {"values": [value]}}
+        self.assertNotIn("canary", str(_scrub_http_event(event, {})))
+        self.assertEqual(frame, {"function": "view"})
 
 
 class TestLoggingInternals(MregAPITestCase):
@@ -189,8 +211,8 @@ class TestLoggingInternals(MregAPITestCase):
 
             middleware(request)
 
-            # Check that the body was logged as '<Binary Data>'
-            self.assertEqual(cap_logs[0]["content"], "<Binary Data>")
+            self.assertFalse(request._read_started)
+            self.assertNotIn("content", cap_logs[0])
 
 
 class TestLoggingMiddleware(MregAPITestCase):
@@ -319,8 +341,8 @@ class TestLoggingMiddleware(MregAPITestCase):
 
             self.assertNotIn(the_password, req)
             self.assertNotIn(the_token, res)
-            self.assertIn("'password': '...'", req)
-            self.assertIn("...", res)
+            self.assertNotIn("content", req)
+            self.assertNotIn("content", res)
 
         finally:
             logger.removeHandler(handler)
