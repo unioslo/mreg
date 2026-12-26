@@ -3,7 +3,6 @@ from abc import ABC
 from django.db.models import Prefetch
 
 from django_filters import rest_framework as filters
-from rest_framework import filters as rest_filters
 
 from hostpolicy.api.permissions import IsSuperOrHostPolicyAdminOrReadOnly
 from hostpolicy.models import HostPolicyAtom, HostPolicyRole
@@ -12,6 +11,7 @@ from mreg.api.v1.history import HistoryLog
 from mreg.api.v1.serializers import HostNameSerializer
 from mreg.api.v1.views import (
     MregListCreateAPIView,
+    MregMixin,
     MregPermissionsListCreateAPIView,
     MregPermissionsUpdateDestroy,
     MregRetrieveUpdateDestroyAPIView,
@@ -55,29 +55,17 @@ class HostPolicyRoleFilterSet(filters.FilterSet):
             "labels": INT_OPERATORS,
         }
 
-class HostPolicyAtomLogMixin(HistoryLog):
+class HostPolicyAtomLogMixin(HistoryLog, MregMixin):
 
     log_resource = 'hostpolicy_atom'
     model = HostPolicyAtom
-    filter_backends = (
-        rest_filters.SearchFilter,
-        filters.DjangoFilterBackend,
-        rest_filters.OrderingFilter,
-    )
-    ordering_fields = "__all__"
 
 
 
-class HostPolicyRoleLogMixin(HistoryLog):
+class HostPolicyRoleLogMixin(HistoryLog, MregMixin):
 
     log_resource = 'hostpolicy_role'
     model = HostPolicyRole
-    filter_backends = (
-        rest_filters.SearchFilter,
-        filters.DjangoFilterBackend,
-        rest_filters.OrderingFilter,
-    )
-    ordering_fields = "__all__"
 
 
 class HostPolicyPermissionsListCreateAPIView(M2MPermissions,
