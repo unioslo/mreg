@@ -854,3 +854,12 @@ class NetworkSerializer(ValidationMixin, serializers.ModelSerializer):
             'reserved',
             'max_communities',
         )
+
+
+class NetworkPatchSerializer(NetworkSerializer):
+    policy = serializers.PrimaryKeyRelatedField(queryset=NetworkPolicy.objects.all(), required=False, allow_null=True)
+
+    def validate_policy(self, policy):
+        if policy is not None:
+            policy.can_be_used_with_communities_or_raise()
+        return policy

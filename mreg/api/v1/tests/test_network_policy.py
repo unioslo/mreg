@@ -250,6 +250,15 @@ class NetworkPolicyTestCase(ParametrizedTestCase, MregAPITestCase):
         self.assert_post_and_409(POLICY_ENDPOINT, data=data)
         self._delete_network_policy(name)
 
+    def test_invalid_network_patch_preserves_policy(self):
+        policy = self._create_network_policy("policy", [])
+        network = Network.objects.create(network="192.0.2.0/24", policy=policy)
+        url = f"/api/v1/networks/{network.network}"
+        self.assertEqual(self.client.patch(url, {"policy": None, "vlan": "invalid"}, format="json").status_code, 400)
+        network.refresh_from_db()
+        self.assertEqual(network.policy, policy)
+        self.assertEqual(self.client.patch(url, {"policy": 9999999}, format="json").status_code, 404)
+
     def test_assign_policy_to_network(self):
         """Test assigning a policy to a network."""
         np = self._create_network_policy("test_policy", [])
