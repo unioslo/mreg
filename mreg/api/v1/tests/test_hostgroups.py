@@ -275,6 +275,12 @@ class HostGroupOwnerHasRights(APIHostGroupHostsTestCase,
         ownergroup.user_set.add(self.user)
         self.hostgroup_one.owners.add(ownergroup)
 
+    def test_mixed_owner_change_is_rejected(self):
+        path = f"/hostgroups/{self.hostgroup_one.name}"
+        self.assert_patch_and_403(path, {"name": "renamed", "description": "description"})
+        self.assert_post_and_403(f"{path}/owners/", {"name": "unassigned"})
+        self.assertFalse(Group.objects.filter(name="unassigned").exists())
+
     def test_owner_can_patch_description(self):
         self.assert_patch(f'/hostgroups/{self.hostgroup_one.name}',
                           {'description': 'new description'})
