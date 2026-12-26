@@ -40,10 +40,10 @@ class Common:
             host = Host.objects.get(name=ns)
         except Host.DoesNotExist:
             # XXX: signal hostmaster?
-            return f"OPS: missing glue for {ns}\n"
+            return f"; OPS: missing glue for {ns}\n"
         if not host.ipaddresses.exists():
             # XXX: signal hostmaster?
-            return f"OPS: no ipaddress for name server {ns}\n"
+            return f"; OPS: no ipaddress for name server {ns}\n"
         # self's name servers do not need glue, as they will come later
         # in the zonefile.
         if host.zone == self.zone:
@@ -64,11 +64,11 @@ class Common:
             # Only delegations have comments
             if hasattr(sub, 'comment'):
                 if sub.comment:
-                    data += f'; {sub.comment}\n'
+                    data += "".join(f"; {line}\n" for line in sub.comment.splitlines())
             nameservers = sub.nameservers.all()
             if not nameservers.exists():
                 # XXX What to do?
-                return f"OPS: NO NS FOR {sub.name}\n"
+                return f"; OPS: NO NS FOR {sub.name}\n"
             for ns in nameservers:
                 data += ns.zf_string(self.zone.name, subzone=sub.name)
                 data += self.get_glue(ns.name)
@@ -110,7 +110,9 @@ class ForwardFile(Common):
         }
         return '{name} {ttl} IN {record_type} {priority:6} {mx}\n'.format_map(data)
 
-    def sshfp_zf_string(self, name, ttl, algorithm, hash_type, fingerprint):
+    def sshfp_zf_string(self, name, ttl, algorithm, hash_type, fingerprint, record_ttl=None):
+        if record_ttl is not None:
+            ttl = prep_ttl(record_ttl)
 
         data = {
             'name': name,
@@ -124,12 +126,8 @@ class ForwardFile(Common):
 
     def txt_zf_string(self, name, ttl, txt):
         record_type = 'TXT   '
-        record_data = ''
-        # Support RFC 4408 section 3.1.3 style TXTs: long strings splitted in 255 character chunks
-        for i in range(0, len(txt), 255):
-            if i > 0:
-                record_data += ' '
-            record_data += quote_if_space(txt[i:i+255])
+        encoded = txt.encode("utf-8")
+        record_data = " ".join(quote_octets(encoded[i:i+255]) for i in range(0, len(encoded), 255)) or '""'
         return f'{name} {ttl} IN {record_type} {record_data}\n'
 
     def naptr_zf_string(self, name, ttl, order, preference, flag, service, regex, replacement):
@@ -256,7 +254,7 @@ class ForwardFile(Common):
             self.naptrs[i[0]].append(i[1:])
 
         sshfps = Sshfp.objects.filter(host__zone=self.zone)
-        for i in sshfps.values_list("host__name", "algorithm", "hash_type", "fingerprint"):
+        for i in sshfps.values_list("host__name", "algorithm", "hash_type", "fingerprint", "ttl"):
             self.sshfps[i[0]].append(i[1:])
 
         txts = Txt.objects.filter(host__zone=self.zone)
@@ -372,7 +370,13 @@ def prep_ttl(ttl):
     return f'{ttl:5}'
 
 
+def quote_octets(value: bytes) -> str:
+    """Render a single master-file character string without changing its bytes."""
+    if value and all(33 <= b <= 126 and b not in b'";()\\\\' for b in value):
+        return value.decode("ascii")
+    data = "".join(chr(b) if 32 <= b <= 126 and b not in (34, 92) else f"\\{b:03d}" for b in value)
+    return f'"{data}"'
+
+
 def quote_if_space(value):
-    if ' ' in value:
-        return f'"{value}"'
-    return value
+    return quote_octets(value.encode("utf-8"))
