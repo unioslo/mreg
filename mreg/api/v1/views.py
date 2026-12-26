@@ -189,7 +189,6 @@ class MregRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
     location_lookup_safe = ""
 
     def perform_update(self, serializer, **kwargs):
-        super().perform_update(serializer)
         serializer.save(**kwargs)
 
     def patch(self, request, *args, **kwargs):
@@ -269,9 +268,7 @@ class MregPermissionsUpdateDestroy:
     def perform_update(self, serializer, **kwargs):
         # Custom check update permissions
         self.check_update_permissions(self.request, serializer)
-        self.orig_data = self.get_serializer(self.get_object()).data
-        serializer.save(**kwargs)
-        super().perform_update(serializer)
+        super().perform_update(serializer, **kwargs)
 
     def check_destroy_permissions(self, request, validated_serializer):
         for permission in self.get_permissions():

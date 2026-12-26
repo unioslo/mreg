@@ -134,3 +134,12 @@ class HostQueryProfileTestCase(MregAPITestCase):
         small = self._count_get(path + "?page_size=1", expected_results=1)
         full = self._count_get(path, expected_results=NUM_HOSTS // NUM_NETWORKS)
         self.assertLessEqual(full, small)
+
+    def test_host_patch_saves_and_records_history_once(self):
+        from mreg.models.base import History
+
+        with CaptureQueriesContext(connection) as queries:
+            self.assert_patch(f"/hosts/{self.first_host_name}", {"comment": "edited"})
+        updates = [q for q in queries if q["sql"].startswith('UPDATE "host" SET')]
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(History.objects.filter(name=self.first_host_name, action="update").count(), 1)
