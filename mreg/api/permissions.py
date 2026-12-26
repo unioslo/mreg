@@ -258,7 +258,8 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
 
         if user.is_mreg_superuser:
             return True
-        obj = view.get_object()
+        # perform_destroy passes the instance being deleted.
+        obj = validated_serializer
         if isinstance(view, mreg.api.v1.views.HostDetail):
             pass
         elif hasattr(obj, 'host'):
@@ -294,7 +295,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
                 return False
         if user.is_mreg_admin:
             return True
-        obj = view.get_object()
+        obj = validated_serializer.instance
         if isinstance(view, mreg.api.v1.views.HostDetail):
             hostname, ips = self._get_hostname_and_ips(obj)
             # If renaming a host, make sure the user has permission to both the
@@ -347,7 +348,7 @@ class HostGroupPermission(IsAuthenticated):
 
     @staticmethod
     def _request_user_is_owner(hostgroup, request):
-        owners = list(set(hostgroup.owners.values_list('name', flat=True)))
+        owners = [group.name for group in hostgroup.owners.all()]
         return User.from_request(request).is_member_of_any(owners)
 
     def has_m2m_change_permission(self, request, view):
@@ -362,7 +363,7 @@ class HostGroupPermission(IsAuthenticated):
         if user.is_mreg_superuser or user.is_mreg_hostgroup_admin:
             return True
         if validated_serializer.validated_data.keys() == {"description"}:
-            return self._request_user_is_owner(view.get_object(), request)
+            return self._request_user_is_owner(validated_serializer.instance, request)
         return False
 
     def has_destroy_permission(self, request, view, validated_serializer):

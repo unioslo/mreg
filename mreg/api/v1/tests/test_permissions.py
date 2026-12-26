@@ -117,10 +117,10 @@ class TestIsGrantedNetGroupRegexPermission(MregAPITestCase):
         view = mock.Mock()
 
         # Mock object that doesn't have 'host' attribute
-        view.get_object = mock.Mock(return_value=None)
+        view.get_object = mock.Mock(side_effect=AssertionError("duplicate lookup"))
 
         # Mock serializer with data that doesn't have 'host' or 'ipaddress'
-        serializer = mock.Mock()
+        serializer = mock.Mock(instance=None)
         serializer.validated_data = {}
 
         permission = IsGrantedNetGroupRegexPermission()
@@ -132,7 +132,7 @@ class TestIsGrantedNetGroupRegexPermission(MregAPITestCase):
             permission.has_update_permission(request, view, serializer)
 
         with self.assertRaises(PermissionDenied):
-            permission.has_destroy_permission(request, view, serializer)
+            permission.has_destroy_permission(request, view, object())
 
     @mock.patch('mreg.api.permissions.User.from_request')
     def test_destroy_permission_reserved_ipaddress_denied(self, mock_user_from_request):
@@ -148,14 +148,9 @@ class TestIsGrantedNetGroupRegexPermission(MregAPITestCase):
         Network.objects.create(network="10.0.0.0/24", description="net")
 
         view = v1_views.HostDetail()
-        view.get_object = mock.Mock(return_value=DummyObj("host.example.org", "10.0.0.0"))
-
-        serializer = mock.Mock()
-        serializer.validated_data = {}
-
+        instance = DummyObj("host.example.org", "10.0.0.0")
         permission = IsGrantedNetGroupRegexPermission()
-
-        self.assertFalse(permission.has_destroy_permission(request, view, serializer))
+        self.assertFalse(permission.has_destroy_permission(request, view, instance))
 
 
 class NetGroupRegexPermissionTestCase(MregAPITestCase):
