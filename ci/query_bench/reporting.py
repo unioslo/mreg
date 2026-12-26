@@ -146,12 +146,21 @@ def render_report(head, baselines):
         else:
             lines.append(f"| {label} | {paired} | {count['regression']} | {count['improved']} | "
                          f"{count['unchanged']} | {missing} | {unknown} |")
-    lines.extend(["", "Only selected GET requests are benchmarked. Warm-ups and the separate SQL-count run are excluded from timings."])
+    lines.extend(["", "Values show baseline → head for selected GET requests. Timings exclude warm-ups and the SQL-count run."])
     for name, rows in comparisons.items():
-        lines.extend(["", f"### Against {code(name)}", "",
-                      "| Benchmark | Queries: base → head | Median ms: base → head | p95 ms: base → head | "
-                      "Runs (warm-ups): base → head | Result |",
-                      "|---|---:|---:|---:|---:|---|"])
+        schedules = {
+            (sample["timing"]["runs"], sample["timing"]["warmups"]) if sample else None
+            for row in rows for sample in (row["baseline"], row["head"])
+        }
+        common = len(schedules) == 1 and None not in schedules
+        lines.extend(["", f"### Against {code(name)}", ""])
+        if common:
+            runs, warmups = schedules.pop()
+            lines.extend([f"Each measurement uses {runs} timed runs and {warmups} warm-ups.", ""])
+        lines.extend([
+            "| Benchmark | Result | Queries Δ | Median ms | p95 ms |" + ("" if common else " Runs (warm-ups) |"),
+            "|---|---|---:|---:|---:|" + ("" if common else "---:|"),
+        ])
         for row in sorted(rows, key=lambda row: (row["status"] != "regression", row["label"]))[:20]:
             before, after = row["baseline"], row["head"]
 
@@ -174,7 +183,8 @@ def render_report(head, baselines):
                     median += f" ({percent:+.1f}%)"
             p95 = f"{value(before, 'p95_seconds')} → {value(after, 'p95_seconds')}"
             runs = f"{value(before, 'runs')} → {value(after, 'runs')}"
-            lines.append(f"| {code(row['label'], 120)} | {queries} | {median} | {p95} | {runs} | {row['status']} |")
+            detail = "" if common else f" {runs} |"
+            lines.append(f"| {code(row['label'], 120)} | {row['status']} | {queries} | {median} | {p95} |{detail}")
         if len(rows) > 20:
             lines.extend(["", f"Showing 20 of {len(rows)} benchmarks, regressions first; see the full JSON artifact."])
     reasons = [(name, case) for name, report in {"head": head, **baselines}.items()
