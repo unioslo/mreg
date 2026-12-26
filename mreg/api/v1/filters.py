@@ -2,11 +2,10 @@ import operator
 from functools import reduce
 from ipaddress import ip_network
 import re
-from typing import List
 
-import structlog
 from django.db.models import Q
 from django_filters import rest_framework as filters
+from django_filters.filterset import filterset_factory
 from rest_framework import exceptions
 
 from mreg.models.base import History
@@ -22,11 +21,7 @@ from mreg.models.network_policy import (NetworkPolicyAttribute, NetworkPolicy, C
 
 from netaddr import IPNetwork, AddrFormatError
 
-mreg_log = structlog.getLogger(__name__)
-
-OperatorList = List[str]
-
-STRING_OPERATORS: OperatorList = [
+STRING_OPERATORS = [
     "exact",
     "iexact",
     "regex",
@@ -37,8 +32,8 @@ STRING_OPERATORS: OperatorList = [
     "endswith",
     "iendswith",
 ]
-INT_OPERATORS: OperatorList = ["exact", "in", "gt", "lt"]
-EXACT_OPERATORS: OperatorList = ["exact"]
+INT_OPERATORS = ["exact", "in", "gt", "lt"]
+EXACT_OPERATORS = ["exact"]
 
 HOST_FIELDS = {
     "host": INT_OPERATORS,
@@ -52,6 +47,21 @@ CREATED_UPDATED = {
     "created_at": INT_OPERATORS,
     "updated_at": INT_OPERATORS,
 }
+
+
+def model_filters(model, fields):
+    """Use DRF's boolean and datetime filters for the explicit public lookup allowlist."""
+    return filterset_factory(model, filterset=filters.FilterSet, fields=fields)
+
+
+def lookup_aliases(alias, field, lookups):
+    """Preserve explicitly suffixed lookups, including __exact."""
+    return {
+        f"{alias}__{lookup}": filters.CharFilter(field_name=field, lookup_expr=lookup)
+        for lookup in lookups
+    }
+
+
 class CIDRFieldFilter(filters.CharFilter):
     def filter(self, qs, value):
         if not value:
@@ -62,6 +72,7 @@ class CIDRFieldFilter(filters.CharFilter):
             return qs.filter(**{f"{self.field_name}__net_contains_or_equals": str(cidr)})
         except AddrFormatError:
             raise exceptions.ValidationError(f"Invalid CIDR: {value}")
+
 
 class CIDRFieldRegexFilter(filters.CharFilter):
     def filter(self, qs, value):
@@ -74,58 +85,39 @@ class CIDRFieldRegexFilter(filters.CharFilter):
         except re.error:
             raise exceptions.ValidationError(f"Invalid regex pattern: {value}")
 
-class BACnetIDFilterSet(filters.FilterSet):
-    class Meta:
-        model = BACnetID
-        fields = {
-            "id": INT_OPERATORS,
-            **HOST_FIELDS,
-        }
 
+BACnetIDFilterSet = model_filters(BACnetID, {
+    "id": INT_OPERATORS,
+    **HOST_FIELDS,
+})
 
-class CnameFilterSet(filters.FilterSet):
-    class Meta:
-        model = Cname
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "ttl": INT_OPERATORS,
-            **HOST_FIELDS,
-            **CREATED_UPDATED,
-        }
+CnameFilterSet = model_filters(Cname, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "ttl": INT_OPERATORS,
+    **HOST_FIELDS,
+    **CREATED_UPDATED,
+})
 
+ForwardZoneFilterSet = model_filters(ForwardZone, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-class ForwardZoneFilterSet(filters.FilterSet):
-    class Meta:
-        model = ForwardZone
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            **CREATED_UPDATED,
-        }
+ForwardZoneDelegationFilterSet = model_filters(ForwardZoneDelegation, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "nameservers": INT_OPERATORS,
+    "comment": STRING_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-
-class ForwardZoneDelegationFilterSet(filters.FilterSet):
-    class Meta:
-        model = ForwardZoneDelegation
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "nameservers": INT_OPERATORS,
-            "comment": STRING_OPERATORS,
-            **CREATED_UPDATED,
-        }
-
-
-class HinfoFilterSet(filters.FilterSet):
-    class Meta:
-        model = Hinfo
-        fields = {
-            "cpu": STRING_OPERATORS,
-            "host": INT_OPERATORS,
-            "os": STRING_OPERATORS,
-        }
-
+HinfoFilterSet = model_filters(Hinfo, {
+    "cpu": STRING_OPERATORS,
+    "host": INT_OPERATORS,
+    "os": STRING_OPERATORS,
+})
 
 class HistoryFilterSet(filters.FilterSet):
     class Meta:
@@ -141,7 +133,7 @@ class HistoryFilterSet(filters.FilterSet):
             "action": STRING_OPERATORS,
         }
 
-    # This is a fugly hack to make JSON filtering "work"
+    # History keys vary by event and cannot be enumerated in Meta.fields.
     def filter_queryset(self, queryset):
         data_filters = {k: v for k, v in self.data.items() if k.startswith("data__")}
 
@@ -168,18 +160,15 @@ class HostFilterSet(filters.FilterSet):
         method="filter_ip_range",
         help_text="Hosts with an IP address in this IPv4 or IPv6 CIDR.",
     )
-    
-    # Backward compatibility: alias host__contact to host__contacts__email
-    contact = filters.CharFilter(field_name="contacts__email", lookup_expr="exact")
-    contact__exact = filters.CharFilter(field_name="contacts__email", lookup_expr="exact")
-    contact__iexact = filters.CharFilter(field_name="contacts__email", lookup_expr="iexact")
-    contact__regex = filters.CharFilter(field_name="contacts__email", lookup_expr="regex")
-    contact__contains = filters.CharFilter(field_name="contacts__email", lookup_expr="contains")
-    contact__icontains = filters.CharFilter(field_name="contacts__email", lookup_expr="icontains")
-    contact__startswith = filters.CharFilter(field_name="contacts__email", lookup_expr="startswith")
-    contact__istartswith = filters.CharFilter(field_name="contacts__email", lookup_expr="istartswith")
-    contact__endswith = filters.CharFilter(field_name="contacts__email", lookup_expr="endswith")
-    contact__iendswith = filters.CharFilter(field_name="contacts__email", lookup_expr="iendswith")
+
+    contact = filters.CharFilter(field_name="contacts__email")
+
+    @classmethod
+    def get_filters(cls):
+        return {
+            **super().get_filters(),
+            **lookup_aliases("contact", "contacts__email", STRING_OPERATORS),
+        }
 
     class Meta:
         model = Host
@@ -221,9 +210,7 @@ class HostFilterSet(filters.FilterSet):
             "srvs__weight": INT_OPERATORS,
             "srvs__port": INT_OPERATORS,
             "srvs__ttl": INT_OPERATORS,
-            # These are relationships to Zone, which for some reason are named zone_id in the host _model_,
-            # even though the field in the ForwardZone model is named zone and the field returned to the
-            # user is called zone... 
+            # Keep the legacy zone_id parameters alongside the zone aliases.
             "zone_id": INT_OPERATORS,
             "zone_id__name": STRING_OPERATORS,
             **CREATED_UPDATED,
@@ -241,89 +228,61 @@ class HostFilterSet(filters.FilterSet):
         )
         return queryset.filter(pk__in=addresses.values("host_id"))
 
+HostGroupFilterSet = model_filters(HostGroup, {
+    "id": INT_OPERATORS,
+    "description": STRING_OPERATORS,
+    "hosts": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "owners": INT_OPERATORS,
+    "parent": INT_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-class HostGroupFilterSet(filters.FilterSet):
-    class Meta:
-        model = HostGroup
-        fields = {
-            "id": INT_OPERATORS,
-            "description": STRING_OPERATORS,
-            "hosts": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "owners": INT_OPERATORS,
-            "parent": INT_OPERATORS,
-            **CREATED_UPDATED,
-        }
+IpaddressFilterSet = model_filters(Ipaddress, {
+    "id": INT_OPERATORS,
+    "ipaddress": STRING_OPERATORS,
+    "macaddress": STRING_OPERATORS,
+    **HOST_FIELDS,
+})
 
+LabelFilterSet = model_filters(Label, {
+    "id": INT_OPERATORS,
+    "description": STRING_OPERATORS,
+    "name": STRING_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-class IpaddressFilterSet(filters.FilterSet):
-    class Meta:
-        model = Ipaddress
-        fields = {
-            "id": INT_OPERATORS,
-            "ipaddress": STRING_OPERATORS,
-            "macaddress": STRING_OPERATORS,
-            **HOST_FIELDS,
-        }
+LocFilterSet = model_filters(Loc, {
+    "loc": STRING_OPERATORS,
+    **HOST_FIELDS,
+})
 
+MxFilterSet = model_filters(Mx, {
+    "id": INT_OPERATORS,
+    "priority": INT_OPERATORS,
+    "mx": STRING_OPERATORS,
+    **HOST_FIELDS,
+    **CREATED_UPDATED
+})
 
-class LabelFilterSet(filters.FilterSet):
-    class Meta:
-        model = Label
-        fields = {
-            "id": INT_OPERATORS,
-            "description": STRING_OPERATORS,
-            "name": STRING_OPERATORS,
-            **CREATED_UPDATED,
-        }
+NameServerFilterSet = model_filters(NameServer, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "ttl": INT_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-
-class LocFilterSet(filters.FilterSet):
-    class Meta:
-        model = Loc
-        fields = {
-            "loc": STRING_OPERATORS,
-            **HOST_FIELDS,
-        }
-
-
-class MxFilterSet(filters.FilterSet):
-    class Meta:
-        model = Mx
-        fields = {
-            "id": INT_OPERATORS,
-            "priority": INT_OPERATORS,
-            "mx": STRING_OPERATORS,
-            **HOST_FIELDS,
-            **CREATED_UPDATED
-        }
-
-
-class NameServerFilterSet(filters.FilterSet):
-    class Meta:
-        model = NameServer
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "ttl": INT_OPERATORS,
-            **CREATED_UPDATED,
-        }
-
-
-class NaptrFilterSet(filters.FilterSet):
-    class Meta:
-        model = Naptr
-        fields = {
-            "id": INT_OPERATORS,
-            "preference": INT_OPERATORS,
-            "order": INT_OPERATORS,
-            "flag": STRING_OPERATORS,
-            "service": STRING_OPERATORS,
-            "regex": STRING_OPERATORS,
-            "replacement": STRING_OPERATORS,
-            **HOST_FIELDS,
-            **CREATED_UPDATED,
-        }
+NaptrFilterSet = model_filters(Naptr, {
+    "id": INT_OPERATORS,
+    "preference": INT_OPERATORS,
+    "order": INT_OPERATORS,
+    "flag": STRING_OPERATORS,
+    "service": STRING_OPERATORS,
+    "regex": STRING_OPERATORS,
+    "replacement": STRING_OPERATORS,
+    **HOST_FIELDS,
+    **CREATED_UPDATED,
+})
 
 
 class NetGroupRegexPermissionFilterSet(filters.FilterSet):
@@ -361,35 +320,27 @@ class NetworkFilterSet(filters.FilterSet):
             **CREATED_UPDATED,
         }
 
+NetworkExcludedRangeFilterSet = model_filters(NetworkExcludedRange, {
+    "id": INT_OPERATORS,
+    "network": INT_OPERATORS,
+    "network__description": STRING_OPERATORS,
+    "network__vlan": INT_OPERATORS,
+    "network__dns_delegated": EXACT_OPERATORS,
+    "network__category": STRING_OPERATORS,
+    "network__location": STRING_OPERATORS,
+    "network__frozen": EXACT_OPERATORS,
+    "network__reserved": INT_OPERATORS,
+    "start_ip": STRING_OPERATORS,
+    "end_ip": STRING_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-class NetworkExcludedRangeFilterSet(filters.FilterSet):
-    class Meta:
-        model = NetworkExcludedRange
-        fields = {
-            "id": INT_OPERATORS,
-            "network": INT_OPERATORS,
-            "network__description": STRING_OPERATORS,
-            "network__vlan": INT_OPERATORS,
-            "network__dns_delegated": EXACT_OPERATORS,
-            "network__category": STRING_OPERATORS,
-            "network__location": STRING_OPERATORS,
-            "network__frozen": EXACT_OPERATORS,
-            "network__reserved": INT_OPERATORS,
-            "start_ip": STRING_OPERATORS,
-            "end_ip": STRING_OPERATORS,
-            **CREATED_UPDATED,
-        }
-
-
-class PtrOverrideFilterSet(filters.FilterSet):
-    class Meta:
-        model = PtrOverride
-        fields = {
-            "id": INT_OPERATORS,
-            "ipaddress": EXACT_OPERATORS,
-            **HOST_FIELDS,
-            **CREATED_UPDATED,
-        }
+PtrOverrideFilterSet = model_filters(PtrOverride, {
+    "id": INT_OPERATORS,
+    "ipaddress": EXACT_OPERATORS,
+    **HOST_FIELDS,
+    **CREATED_UPDATED,
+})
 
 
 
@@ -404,89 +355,64 @@ class ReverseZoneFilterSet(filters.FilterSet):
             **CREATED_UPDATED,
         }
 
+ReverseZoneDelegationFilterSet = model_filters(ReverseZoneDelegation, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "nameservers": INT_OPERATORS,
+    "comment": STRING_OPERATORS,
+    "zone": INT_OPERATORS,
+    "zone__name": STRING_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-class ReverseZoneDelegationFilterSet(filters.FilterSet):
-    class Meta:
-        model = ReverseZoneDelegation
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "nameservers": INT_OPERATORS,
-            "comment": STRING_OPERATORS,
-            "zone": INT_OPERATORS,
-            "zone__name": STRING_OPERATORS,
-            **CREATED_UPDATED,
-        }
+SrvFilterSet = model_filters(Srv, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "priority": INT_OPERATORS,
+    "weight": INT_OPERATORS,
+    "port": INT_OPERATORS,
+    "ttl": INT_OPERATORS,
+    **HOST_FIELDS,
+    **CREATED_UPDATED,
+})
 
+SshfpFilterSet = model_filters(Sshfp, {
+    "id": INT_OPERATORS,
+    "algorithm": INT_OPERATORS,
+    "hash_type": INT_OPERATORS,
+    "fingerprint": STRING_OPERATORS,
+    **HOST_FIELDS,
+    **CREATED_UPDATED,
+})
 
-class SrvFilterSet(filters.FilterSet):
-    class Meta:
-        model = Srv
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "priority": INT_OPERATORS,
-            "weight": INT_OPERATORS,
-            "port": INT_OPERATORS,
-            "ttl": INT_OPERATORS,
-            **HOST_FIELDS,
-            **CREATED_UPDATED,
-        }
+TxtFilterSet = model_filters(Txt, {
+    "id": INT_OPERATORS,
+    "txt": STRING_OPERATORS,
+    **HOST_FIELDS,
+    **CREATED_UPDATED,
+})
 
+NetworkPolicyAttributeFilterSet = model_filters(NetworkPolicyAttribute, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "description": STRING_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-class SshfpFilterSet(filters.FilterSet):
-    class Meta:
-        model = Sshfp
-        fields = {
-            "id": INT_OPERATORS,
-            "algorithm": INT_OPERATORS,
-            "hash_type": INT_OPERATORS,
-            "fingerprint": STRING_OPERATORS,
-            **HOST_FIELDS,
-            **CREATED_UPDATED,
-        }
+NetworkPolicyFilterSet = model_filters(NetworkPolicy, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "description": STRING_OPERATORS,
+    "attributes": INT_OPERATORS,
+    "attributes__name": STRING_OPERATORS,
+    "attributes__description": STRING_OPERATORS,
+    **CREATED_UPDATED,
+})
 
-
-class TxtFilterSet(filters.FilterSet):
-    class Meta:
-        model = Txt
-        fields = {
-            "id": INT_OPERATORS,
-            "txt": STRING_OPERATORS,
-            **HOST_FIELDS,
-            **CREATED_UPDATED,
-        }
-
-class NetworkPolicyAttributeFilterSet(filters.FilterSet):
-    class Meta:
-        model = NetworkPolicyAttribute
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "description": STRING_OPERATORS,
-            **CREATED_UPDATED,
-        }
-
-class NetworkPolicyFilterSet(filters.FilterSet):
-    class Meta:
-        model = NetworkPolicy
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "description": STRING_OPERATORS,
-            "attributes": INT_OPERATORS,
-            "attributes__name": STRING_OPERATORS,
-            "attributes__description": STRING_OPERATORS,
-            **CREATED_UPDATED,
-        }
-
-class CommunityFilterSet(filters.FilterSet):
-    class Meta:
-        model = Community
-        fields = {
-            "id": INT_OPERATORS,
-            "network": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "description": STRING_OPERATORS,
-            **CREATED_UPDATED,
-        }
+CommunityFilterSet = model_filters(Community, {
+    "id": INT_OPERATORS,
+    "network": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "description": STRING_OPERATORS,
+    **CREATED_UPDATED,
+})
