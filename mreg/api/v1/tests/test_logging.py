@@ -40,6 +40,11 @@ class CustomLogHandler(logging.Handler):
 
 
 class SensitiveDataProcessorTests(SimpleTestCase):
+    def test_base_token_event(self):
+        for model in ("Token", "TokenProxy"):
+            event = {"model": model, "_str": "secret-canary-key", "id": "secret-canary-key"}
+            self.assertNotIn("secret-canary-key", str(filter_sensitive_data(None, None, event)))
+
     def test_redacts_password_from_json_string(self):
         event = {
             "path": "/api/token-auth/",

@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.template.response import TemplateResponse
-from rest_framework.authtoken.models import TokenProxy
+from rest_framework.authtoken.models import Token, TokenProxy
 
 from mreg.models.auth import User
 from mreg.models.base import ExpiringToken
@@ -35,6 +35,23 @@ class MregUserAdmin(UserAdmin):
         if token is None:
             return "No token"
         return "Expired" if token.is_expired else "Active"
+
+    def get_deleted_objects(self, objs, request):
+        items, counts, permissions, protected = super().get_deleted_objects(objs, request)
+        # The admin formats unregistered related objects as "<model>: <str(obj)>".
+        # DRF's base Token string is the credential, including for expired tokens.
+        keys = set(Token.objects.filter(user__in=objs).values_list("pk", flat=True))
+
+        def redact(labels):
+            for index, label in enumerate(labels):
+                if isinstance(label, list):
+                    redact(label)
+                elif str(label).rpartition(": ")[2] in keys:
+                    labels[index] = "Local API token"
+
+        redact(items)
+        redact(protected)
+        return items, counts, permissions, protected
 
     def has_revoke_permission(self, request):
         return request.user.has_perm("mreg.delete_expiringtoken")

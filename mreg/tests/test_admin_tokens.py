@@ -20,6 +20,11 @@ class TokenAdminTests(TestCase):
         self.assertContains(listing, "Token expiry")
         self.assertContains(listing, "Active")
         self.assertNotContains(listing, token.key)
+        single = self.client.get(reverse("admin:mreg_user_delete", args=[account.pk]))
+        bulk = self.client.post(path, {"action": "delete_selected", "_selected_action": account.pk})
+        for preview in (single, bulk):
+            self.assertContains(preview, "Local API token")
+            self.assertNotContains(preview, token.key)
         data = {"action": "revoke_tokens", "_selected_action": account.pk}
         confirm = self.client.post(path, data)
         self.assertContains(confirm, "target")

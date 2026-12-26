@@ -25,7 +25,7 @@ def filter_sensitive_data(_: Any, __: Any, event_dict: EventDict) -> EventDict:
 
     :returns: Event dictionary with sensitive data filtered.
     """
-    if "model" in event_dict and event_dict["model"] in ["ExpiringToken", "Session"]:
+    if event_dict.get("model") in {"Token", "TokenProxy", "ExpiringToken", "Session"}:
         clean_token = _replace_token(event_dict["_str"])
         event_dict["_str"] = clean_token
         event_dict["id"] = clean_token
