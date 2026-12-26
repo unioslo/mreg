@@ -23,6 +23,7 @@ from django.http import HttpResponse
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
+from mreg.directory import ldap_connection_options
 from mreg.__about__ import __version__ as mreg_version
 from mreg.api.permissions import IsSuperOrNetworkAdminMember
 from mreg.api.serializers import (
@@ -325,12 +326,21 @@ class HealthLDAP(APIView):
             connection = _observe_ldap_call(
                 "initialize", lambda: ldap_backend.ldap.initialize(settings.AUTH_LDAP_SERVER_URI)
             )
+            connection.timeout = settings.MREG_LDAP_TIMEOUT_SECONDS
+            options = ldap_connection_options(getattr(settings, "AUTH_LDAP_CONNECTION_OPTIONS", {}))
+            for option, value in options.items():
+                connection.set_option(option, value)
+            if settings.AUTH_LDAP_SERVER_URI.lower().startswith("ldap://"):
+                if settings.AUTH_LDAP_START_TLS:
+                    _observe_ldap_call("start_tls", connection.start_tls_s)
+                elif settings.AUTH_LDAP_BIND_PASSWORD:
+                    raise ValueError("LDAP health checks require TLS for password binds")
             _observe_ldap_call(
                 "bind", lambda: connection.simple_bind_s(settings.AUTH_LDAP_BIND_DN, settings.AUTH_LDAP_BIND_PASSWORD)
             )
         finally:
             # We may have established a connection, so we should close it
-            if connection:
+            if connection is not None:
                 try:
                     _observe_ldap_call("unbind", connection.unbind_s)
                 except Exception:
