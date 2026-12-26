@@ -57,6 +57,11 @@ docker run --network host \
 
 For a full example, see `docker-compose.yml`.
 
+The container collects the bundled Swagger UI, ReDoc and admin assets at
+startup. WhiteNoise serves them under `/static/`. Standalone deployments
+must run `uv run manage.py collectstatic --noinput` on each release. If a
+proxy serves that path, point it at the collected `static/` directory.
+
 #### Manually
 
 > [!TIP]

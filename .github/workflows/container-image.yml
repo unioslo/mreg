@@ -148,6 +148,15 @@ jobs:
         mreg
     - name: Wait for mreg to create the database schema and start up
       run: sleep 10s
+    - name: Check API documentation and admin assets
+      run: |
+        for path in docs/ docs/redoc/ admin/login/; do
+          curl -fsS "http://127.0.0.1:8000/$path" > /tmp/mreg-page
+          grep -oE '/static/[^"]+\.(css|js)' /tmp/mreg-page > /tmp/mreg-assets
+          while read -r asset; do
+            curl -fsSI "http://127.0.0.1:8000$asset" | grep -Ei '^Content-Type: (text/css|(text|application)/javascript)'
+          done < /tmp/mreg-assets
+        done
     - name: Create a user
       run: docker exec -t mreg uv run /app/manage.py create_mreg_superuser --username test --password test123
     - name: Authenticate using curl
