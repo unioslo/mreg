@@ -86,9 +86,26 @@ class ModelHostContactTestCase(TestCase):
     def test_add_contacts_reraises_non_email_validation_error(self):
         host = Host.objects.create(name="raise.example.org")
 
-        with mock.patch.object(Host, "_add_contact", side_effect=ValidationError("boom")):
+        with mock.patch.object(HostContact, "full_clean", side_effect=ValidationError("boom")):
             with self.assertRaises(ValidationError):
                 host.add_contacts(["bad@example.org"])
+
+    def test_batch_membership_and_targeted_cleanup(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        host = Host.objects.create(name="batch.example.org")
+        orphan = HostContact.objects.create(email="unrelated@example.org")
+        with CaptureQueriesContext(connection) as small:
+            host.add_contacts(["first@example.org"])
+        emails = [f"contact{i}@example.org" for i in range(30)]
+        with CaptureQueriesContext(connection) as large:
+            result = host.add_contacts([*emails, emails[0]])
+        self.assertLessEqual(len(large), len(small))
+        self.assertEqual(result["added"], emails)
+        self.assertEqual(result["already_exists"], [emails[0]])
+        host.contacts.clear()
+        self.assertTrue(HostContact.objects.filter(pk=orphan.pk).exists())
 
     def test_remove_contact_returns_false_if_not_associated(self):
         host1 = Host.objects.create(name="remove1.example.org")
