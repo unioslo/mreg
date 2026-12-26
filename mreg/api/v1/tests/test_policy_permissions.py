@@ -1,6 +1,7 @@
 """Request-level tests of the permission facts sent to TreeTop."""
 
 import ipaddress
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -141,6 +142,7 @@ class EndpointPermissionTests(APITestCase):
         for path, data in [
             ("bacnet/ids/", {"host": self.host.pk, "id": "invalid"}),
             ("hosts/", {"name": "new.example.org", "network_community": "invalid"}),
+            ("hosts/", {"name": "new.example.org", "ipaddress": "invalid"}),
         ]:
             with self.subTest(path=path):
                 response = self.client.post(f"/api/v1/{path}", data, format="json")
@@ -283,6 +285,29 @@ class EndpointPermissionTests(APITestCase):
                 send.assert_not_called()
             self.assertEqual([call.args[0]["action"] for call in send.call_args_list], ["host_created", "add_ip_to_host"])
 
+    @patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE)
+    def test_inline_ip_checks_exclusions_at_assignment(self):
+        network = Network.objects.create(network="192.0.2.0/24")
+        payload = {"name": "new.example.org", "ipaddress": "192.0.2.20", "contacts": ["new@example.org"]}
+
+        def allow_after_exclusion(**kwargs):
+            # An exclusion can be added while the policy request is in flight.
+            network.excluded_ranges.create(start_ip="192.0.2.20", end_ip="192.0.2.30")
+            return True, False
+
+        with (
+            patch("mreg.api.treetop._authorize_stack", side_effect=allow_after_exclusion) as authorize,
+            patch("mreg.signals.MQSender.send_event") as send,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.post("/api/v1/hosts/", payload, format="json")
+        authorize.assert_called_once()
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("excluded range", response.json()["errors"][0]["detail"])
+        self.assertFalse(Host.objects.filter(name=payload["name"]).exists())
+        self.assertFalse(History.objects.filter(name=payload["name"]).exists())
+        send.assert_not_called()
+
     def test_excluded_range_cannot_move_or_spoof_parent(self):
         first = Network.objects.create(network="192.0.2.0/24")
         other = Network.objects.create(network="198.51.100.0/24")
@@ -311,6 +336,27 @@ class EndpointPermissionTests(APITestCase):
             ["host_create", "ip_assignment", "host_contacts_create"],
         )
         self.assertFalse(Host.objects.filter(name=payload["name"]).exists())
+
+    @patch("mreg.api.treetop.POLICY_MODE", PolicyMode.ENFORCE)
+    @patch("mreg.api.treetop._authorize_stack", return_value=(True, False))
+    def test_inline_contacts_preserve_host_history_format(self, authorize):
+        name = "new.example.org"
+        payload = {"name": name, "contacts": ["old@example.org"]}
+        self.assertEqual(self.client.post("/api/v1/hosts/", payload, format="json").status_code, 201)
+        entries = History.objects.filter(name=name, model="Host")
+        self.assertEqual(json.loads(entries.get(action="create").data), {"name": name})
+
+        path = f"/api/v1/hosts/{name}"
+        self.assertEqual(self.client.patch(path, {"contacts": ["new@example.org"]}, format="json").status_code, 204)
+        change = json.loads(entries.get(action="update").data)
+        self.assertEqual(change["current_data"]["contacts"][0]["email"], "old@example.org")
+        self.assertEqual(change["update"], {})
+        self.assertEqual(Host.objects.get(name=name).get_contact_emails(), ["new@example.org"])
+
+        legacy = {"contact": "legacy@example.org"}
+        self.assertEqual(self.client.patch(path, legacy, format="json").status_code, 204)
+        self.assertEqual(json.loads(entries.latest("id").data)["update"], legacy)
+        self.assertEqual(authorize.call_count, 3)
 
     def test_inline_contacts_check_actual_additions_and_removals(self):
         self.host.add_contacts(["old@example.org"])

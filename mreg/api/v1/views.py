@@ -175,6 +175,10 @@ class HostLogMixin(HistoryLog):
     def manipulate_data(action, serializer, data, orig_data):
         # No need to store zone, as it is automatically set by name
         data.pop("zone", None)
+        # Keep the contacts relationship out of the legacy create/update
+        # field list. Full host snapshots still include the contact objects.
+        if serializer.Meta.model is Host and action in {"create", "update"}:
+            data.pop("contacts", None)
         # No need to store host, as changes to a host will also log, unless the
         # host itself has changed
         if action == "update" and "host" in data and data["host"].id == orig_data["host"]:
@@ -474,14 +478,12 @@ class HostList(HostPermissionsListCreateAPIView):
 
             hostdata["ipaddress"] = ip
 
-        ipserializer = None
+        self.proposed_ip = None
         if "ipaddress" in hostdata:
             ipkey = hostdata.get("ipaddress")
             hostdata.pop("ipaddress")
-            # The host FK will only exist after authorization.
-            ipserializer = IpaddressSerializer(data={"ipaddress": ipkey}, partial=True)
-            ipserializer.is_valid(raise_exception=True)
-            self.proposed_ip = ipserializer.validated_data["ipaddress"]
+            # Parse the address for authorization before the host has a primary key.
+            self.proposed_ip = IpaddressSerializer(partial=True).to_internal_value({"ipaddress": ipkey})["ipaddress"]
             if community and ipaddress.ip_address(self.proposed_ip) not in community.network.network:
                 raise NotAcceptable({"network_community": "Community does not belong to the proposed IP network."})
         elif community:
@@ -493,8 +495,12 @@ class HostList(HostPermissionsListCreateAPIView):
         with transaction.atomic():
             host = hostserializer.save()
             self.save_log_create(hostserializer)
-            if ipserializer:
-                ipserializer.save(host=host)
+            if self.proposed_ip is not None:
+                # Check the full assignment, including current network exclusions,
+                # inside the transaction after the policy call has returned.
+                ipserializer = IpaddressSerializer(data={"host": host.pk, "ipaddress": self.proposed_ip})
+                ipserializer.is_valid(raise_exception=True)
+                ipserializer.save()
                 self.save_log_create(ipserializer)
             if community:
                 host.add_to_community(community)

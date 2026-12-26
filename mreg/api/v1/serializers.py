@@ -394,9 +394,10 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
             if Host.objects.filter(name=name).exists():
                 raise Conflict("Host already exists with name {}".format(name))
 
-        # Normalize once so authorization and persistence see the same replacement.
+        # Normalize once for authorization and persistence. Keep the legacy
+        # contact field in validated_data for the host history entry.
         if "contact" in self.initial_data:
-            data["contacts"] = (data.pop("contact", None) or "").split()
+            data["contacts"] = (data.get("contact") or "").split()
         elif "contacts" in self.initial_data:
             if hasattr(self.initial_data, "getlist"):
                 contacts = self.initial_data.getlist("contacts")
@@ -430,7 +431,7 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
     def create(self, validated_data):
         ipaddr = validated_data.pop('ipaddress', None)
         community = validated_data.pop('communities', None)
-        
+        validated_data.pop("contact", None)
         contacts = validated_data.pop("contacts", None)
         with transaction.atomic():
             host = Host.objects.create(**validated_data)
@@ -455,6 +456,7 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
     def update(self, instance, validated_data):
         ipaddr = validated_data.pop('ipaddress', None)
         community = validated_data.pop('communities', None)
+        validated_data.pop("contact", None)
         contacts = validated_data.pop("contacts", None)
         with transaction.atomic():
             # Update host fields
