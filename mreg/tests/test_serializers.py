@@ -55,7 +55,7 @@ class CommunitySerializerTests(TestCase):
             serializer.get_global_name(ghost)
 
     @override_settings(MREG_MAP_GLOBAL_COMMUNITY_NAMES=True, MREG_MAX_COMMUNITES_PER_NETWORK=1)
-    def test_global_name_index_exceeds_max(self):
+    def test_existing_global_name_readable_after_limit_decrease(self):
         network = Network.objects.create(
             network="10.0.0.0/30",
             description="net",
@@ -66,14 +66,10 @@ class CommunitySerializerTests(TestCase):
             frozen=False,
         )
         Community.objects.create(name="first", description="", network=network)
-        # Use bulk_create to bypass max-community validation so we can exercise the serializer branch
-        (second,) = Community.objects.bulk_create([
-            Community(name="second", description="", network=network)
-        ])
-        serializer = CommunitySerializer()
-
-        with self.assertRaises(ValueError):
-            serializer.get_global_name(second)
+        with override_settings(MREG_MAX_COMMUNITES_PER_NETWORK=2):
+            second = Community.objects.create(name="second", description="", network=network)
+            original = CommunitySerializer().get_global_name(second)
+        self.assertEqual(CommunitySerializer().get_global_name(second), original)
 
     @override_settings(MREG_MAP_GLOBAL_COMMUNITY_NAMES=True, MREG_MAX_COMMUNITES_PER_NETWORK=None)
     def test_global_name_default_padding(self):

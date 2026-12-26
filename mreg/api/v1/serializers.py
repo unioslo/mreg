@@ -71,14 +71,10 @@ class CommunitySerializer(serializers.ModelSerializer):
         if index is None:
             raise ValueError({"error": f"Community {obj} not found in network {obj.network}"})
 
-        max_comm = network.get_max_communities()
-        if max_comm is not None:
-            pad_width = len(str(max_comm))
-            if index > max_comm:
-                raise ValueError({"error": f"Community index {index} exceeds maximum {max_comm}"})
-            return f"{prefix}{index:0{pad_width}d}"
-        else:
-            return f"{prefix}{index:02d}"
+        # Keep existing names stable when a network overrides the site-wide limit.
+        site_limit = settings.MREG_MAX_COMMUNITES_PER_NETWORK
+        width = len(str(site_limit)) if site_limit else 2
+        return f"{prefix}{index:0{width}d}"
 
     class Meta:
         model = Community
