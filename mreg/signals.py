@@ -91,6 +91,9 @@ def _signal_host_history(host, action, model, data):
 def updated_ipaddress_fix_ptroverride(
     sender, instance, raw, using, update_fields, **kwargs
 ):
+    if raw:
+        return
+
     def _create_ptr_if_ipaddress_in_use():
         # Can only add a PtrOverride if count == 1, otherwise we can not guess which
         # one should get it.
@@ -179,7 +182,8 @@ def _common_update_zone(signal, sender, instance):
 def updated_objects_update_zone_serial(
     sender, instance, raw, using, update_fields, **kwargs
 ):
-    _common_update_zone("pre_save", sender, instance)
+    if not raw:
+        _common_update_zone("pre_save", sender, instance)
 
 
 # Update zone serial when objects are gone
@@ -213,7 +217,7 @@ def host_update_m2m_relations_on_rename(
     Update hostgroup and hostpolicy on host rename
     """
     # Ignore newly created hosts
-    if not instance.id:
+    if raw or not instance.id:
         return
 
     oldname = Host.objects.get(id=instance.id).name
@@ -331,7 +335,7 @@ def cleanup_network_permissions(sender, instance, **kwargs):
 def add_auto_txt_records_on_new_host(sender, instance, created, **kwargs):
     """Create TXT record(s) for a host if the host's zone defines
     records in settings.TXT_AUTO_RECORDS."""
-    if created:
+    if created and not kwargs.get("raw"):
         autozones = getattr(settings, "TXT_AUTO_RECORDS", None)
         if autozones is None:
             return
@@ -346,7 +350,7 @@ def add_auto_txt_records_on_new_host(sender, instance, created, **kwargs):
 def update_hosts_when_zone_is_added(sender, instance, created, **kwargs):
     """When a zone is created, any existing hosts that would be in that zone
     must be updated."""
-    if created:
+    if created and not kwargs.get("raw"):
         zonename = "." + instance.name
         for h in Host.objects.filter(name__endswith=zonename):
             # The filter will also match hosts in sub-zones, so we must check for that.
@@ -368,6 +372,8 @@ def send_event_ip_removed_from_host(sender, instance, **kwargs):
 
 @receiver(post_save, sender=Ipaddress)
 def send_event_ip_added_to_host(sender, instance, created, **kwargs):
+    if kwargs.get("raw"):
+        return
     if not created:
         old = getattr(instance, "_previous_binding", None)
         if not old or old == (instance.host.name, instance.ipaddress):
@@ -388,6 +394,8 @@ def send_event_ip_added_to_host(sender, instance, created, **kwargs):
 # we are being called as part of an object creation.
 @receiver(pre_save, sender=Host)
 def capture_old_name(sender, instance, **kwargs):
+    if kwargs.get("raw"):
+        return
     try:
         obj = sender.objects.get(pk=instance.pk)
         instance._old_name = obj.name
@@ -403,6 +411,8 @@ def capture_old_name(sender, instance, **kwargs):
 # will not be saved to the database.
 @receiver(post_save, sender=Host)
 def send_event_host_created(sender, instance, created, **kwargs):
+    if kwargs.get("raw"):
+        return
     if created:
         obj = {
             "host": instance.name,

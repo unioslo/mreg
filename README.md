@@ -92,40 +92,51 @@ Optionally, you can also activate the created virtual environment. However, we w
 Activating the venv allows you to run the commands with `python` instead of `uv run`.
 </details>
 
-Configure a private development key and a local group, then migrate the database.
+Start with an empty PostgreSQL database and a user who can create the
+`citext` extension, or ask the database administrator to install it. The
+example below uses an existing database called `mreg` and a role named `mreg`.
+Use a disposable database for this fixture because its primary keys are fixed.
 
 ```bash
+export MREG_DB_HOST=localhost MREG_DB_NAME=mreg MREG_DB_USER=mreg
+read -rs -p 'Database password: ' MREG_DB_PASSWORD
+export MREG_DB_PASSWORD
 export MREG_SECRET_KEY="$(openssl rand -hex 48)"
 export MREG_SUPERUSER_GROUP=default-super-group
-```
-
-```bash
+uv run manage.py create_citext_extension
 uv run manage.py migrate
-```
-
-Load sample data from fixtures into the now migrated database:
-
-```bash
 uv run manage.py loaddata mreg/fixtures/fixtures.json
-```
-
-And finally, run the server:
-
-```bash
+uv run manage.py create_mreg_superuser --username demo
+uv run manage.py collectstatic --noinput
 uv run manage.py runserver
 ```
 
-You should now be able to open up a browser and go to http://localhost:8000/hosts/ and see
-a list of hosts provided by the sample data. Or, you could perform a GET request to see
-the returned data.
+Keep this terminal open. In another terminal, run the following example
+and enter the password you chose for `demo`. It authenticates against the
+local server and prints the host count and first hostname. Anonymous
+requests to `/api/v1/hosts/` return HTTP 401.
 
 ```bash
-curl -X GET http://localhost:8000/hosts/
+python3 - <<'PY'
+import getpass
+import json
+from urllib.request import Request, urlopen
+
+base = "http://127.0.0.1:8000/api/"
+credentials = {"username": "demo", "password": getpass.getpass()}
+login = Request(base + "token-auth/", json.dumps(credentials).encode(), {"Content-Type": "application/json"})
+with urlopen(login) as response:
+    token = json.load(response)["token"]
+request = Request(base + "v1/hosts/", headers={"Authorization": f"Token {token}"})
+with urlopen(request) as response:
+    page = json.load(response)
+print(page["count"], page["results"][0]["name"])  # 1 ns.example.test
+PY
 ```
 
-```json
-[{"name":"ns1.uio.no"},{"name":"ns2.uio.no"},{"name":"lucario.uio.no"},{"name":"stewie.uio.no"},{"name":"vepsebol.uio.no"}]
-```
+The list response includes `count`, `next`, `previous` and `results`.
+Open [Swagger UI](http://127.0.0.1:8000/docs/) or
+[ReDoc](http://127.0.0.1:8000/docs/redoc/) to explore other operations.
 
 ## Running the tests
 
