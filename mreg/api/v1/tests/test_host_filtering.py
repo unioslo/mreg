@@ -160,3 +160,18 @@ class HostFilteringTestCase(MregAPITestCase):
     def test_unfiltered_listing_still_works(self):
         response = self.get_hosts({"page": 1, "page_size": 1000, "search": ""})
         self.assertEqual(response.data["count"], 6)
+
+    def test_matching_relations_do_not_repeat_hosts_across_pages(self):
+        self.alpha.add_contacts(["first@example.org", "second@example.org"])
+        self.beta.add_contacts(["second@example.org"])
+        self.alpha.txts.create(txt="example one")
+        self.alpha.txts.create(txt="example two")
+        for key in ("contact__contains", "contacts__email__icontains"):
+            with self.subTest(key=key):
+                page = self.get_hosts({"ip_range": "158.36.188.0/23", key: "@example.org", "page_size": 1})
+                self.assertEqual(page.data["count"], 2)
+                self.assertEqual(page.data["results"][0]["id"], self.alpha.pk)
+                last = self.client.get(page.data["next"])
+                self.assertEqual(last.data["results"][0]["id"], self.beta.pk)
+                self.assertIsNone(last.data["next"])
+        self.assertEqual(self.get_hosts({"txts__txt__contains": "example"}).data["count"], 1)
