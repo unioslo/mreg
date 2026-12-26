@@ -137,6 +137,8 @@ class History(models.Model):
     model = models.CharField(max_length=64)
     action = models.CharField(max_length=64)
     data = models.JSONField()
+    # PostgreSQL jsonb reorders keys. v1 clients render the original CRUD text verbatim.
+    data_v1 = models.TextField(null=True, blank=True, editable=False)
 
     class Meta:
         verbose_name = "history entry"

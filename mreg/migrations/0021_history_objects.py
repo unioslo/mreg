@@ -17,10 +17,11 @@ def normalize_objects(apps, schema_editor):
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
+                    row.data_v1 = row.data
                     row.data = obj
                     changed.append(row)
         if changed:
-            history.bulk_update(changed, ["data"])
+            history.bulk_update(changed, ["data", "data_v1"])
 
 
 class Migration(migrations.Migration):
@@ -28,5 +29,9 @@ class Migration(migrations.Migration):
     dependencies = [("mreg", "0020_ipaddress_ip_host_idx")]
     operations = [
         migrations.AlterField(model_name="history", name="user", field=models.CharField(max_length=150)),
+        migrations.AddField(
+            model_name="history", name="data_v1",
+            field=models.TextField(blank=True, editable=False, null=True),
+        ),
         migrations.RunPython(normalize_objects, migrations.RunPython.noop),
     ]
