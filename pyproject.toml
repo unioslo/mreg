@@ -30,6 +30,7 @@ dependencies = [
     "prometheus-client>=0.20",
     "tblib>=3.2.2",
     "python-dotenv>=1.2.3",
+    "whitenoise>=6.9,<7",
 ]
 dynamic = ["version"]
 
