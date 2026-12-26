@@ -12,6 +12,9 @@ on:
 #  UV_FROZEN: 1
 
 name: CI
+env:
+  MREG_TEST_SETTINGS: "true"
+
 jobs:
   test:
     name: Test

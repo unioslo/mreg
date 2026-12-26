@@ -54,6 +54,7 @@ def boot_and_read_log_level(boot_command: list[str], env_file: Path | None, extr
     if env_file is not None:
         child_env["MREG_DOTENV_PATH"] = str(env_file)
 
+    child_env["MREG_TEST_SETTINGS"] = "true"
     child_env.update(extra_env or {})
     result = subprocess.run(boot_command, env=child_env, cwd=REPO_ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -105,3 +106,17 @@ class TestDotenvLogLevel:
         env_file.unlink(missing_ok=True)
         level = boot_and_read_log_level(boot_command, None, extra_env={"MREG_DOTENV_PATH": str(env_file)})
         assert level == snapshot("settings.LOG_LEVEL='CRITICAL'")
+
+
+@pytest.mark.parametrize("ci", ["False", "true"])
+def test_ci_never_changes_deployment_settings(ci):
+    env = dict(os.environ, MREG_TEST_SETTINGS="false", MREG_DOTENV_PATH=os.devnull, CI=ci,
+               MREG_DEBUG="false", MREG_SECRET_KEY="", MREG_SUPERUSER_GROUP="operators")
+    cmd = [sys.executable, "-c", "from mregsite import settings as s; print(s.DEBUG, s.SUPERUSER_GROUP, s.ADMINUSER_GROUP)"]
+    result = subprocess.run(cmd, env=env, cwd=REPO_ROOT, capture_output=True, text=True)
+    assert result.returncode and "MREG_SECRET_KEY" in result.stderr
+    env.update(MREG_SECRET_KEY="generated-for-this-test", MREG_ADMINUSER_GROUP="")
+    assert subprocess.check_output(cmd, env=env, cwd=REPO_ROOT, text=True).strip() == "False operators []"
+    env.update(MREG_SUPERUSER_GROUP="")
+    result = subprocess.run(cmd, env=env, cwd=REPO_ROOT, capture_output=True, text=True)
+    assert result.returncode and "MREG_SUPERUSER_GROUP" in result.stderr

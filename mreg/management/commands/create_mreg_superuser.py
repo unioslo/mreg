@@ -1,6 +1,7 @@
 import getpass
 from sys import stdout
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.management.base import BaseCommand, CommandError
@@ -26,11 +27,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "--group",
             type=str,
-            help=(
-                "Group to add the user to. The default, 'default-super-group'"
-                "grants superuser privileges."
-            ),
-            default="default-super-group",
+            help="Group to join. Defaults to the first configured MREG superuser group.",
+            default=settings.SUPERUSER_GROUP if isinstance(settings.SUPERUSER_GROUP, str) else settings.SUPERUSER_GROUP[0],
         )
         parser.add_argument(
             "--force",

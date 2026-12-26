@@ -4,3 +4,11 @@ logs/*
 .tox
 .venv
 docs
+
+.env
+.env.*
+**/.env
+**/.env.*
+mregsite/local_settings.py
+**/__pycache__
+static/

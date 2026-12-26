@@ -1,5 +1,31 @@
 # Environment Variables
 
+## Deployment settings
+
+Set `MREG_SECRET_KEY` to a long, random value generated once per deployment
+(for example with `openssl rand -hex 48`). Supply the same secret to every worker
+from a secret store. Rotate any previously shared default key and expect signed
+sessions to be invalidated. Never commit the key or bake it into the image.
+
+Set `MREG_SUPERUSER_GROUP` to a trusted group name. The superuser creation
+command uses this group by default. Unset optional roles grant nothing.
+The other mappings are `MREG_ADMINUSER_GROUP`, `MREG_GROUPADMINUSER_GROUP`,
+`MREG_NETWORK_ADMIN_GROUP`, `MREG_HOSTPOLICYADMIN_GROUP`,
+`MREG_DNS_WILDCARD_GROUP` and `MREG_DNS_UNDERSCORE_GROUP`. Set one name per
+variable. Existing Python overrides can supply lists of names.
+
+Set `MREG_ALLOWED_HOSTS` to comma-separated hostnames. Leave `MREG_DEBUG` off.
+Enable `MREG_SECURE_COOKIES` over HTTPS. Use `MREG_SECURE_SSL_REDIRECT` when
+Django can detect secure requests, or enforce redirects at the reverse proxy.
+Only trust a forwarded protocol header when the proxy strips and replaces it.
+Start `MREG_SECURE_HSTS_SECONDS` at a short interval after verifying HTTPS,
+then increase it. Only opt into `MREG_SECURE_HSTS_INCLUDE_SUBDOMAINS` and
+`MREG_SECURE_HSTS_PRELOAD` after verifying every subdomain and reviewing
+the long-term consequences of browser preloading. Run `uv run manage.py check --deploy` with the actual settings.
+
+Tests may set `MREG_TEST_SETTINGS=true` for a disposable secret and test groups.
+Never enable that flag in a deployment. CI alone has no effect on these values.
+
 ## Keycloak authentication
 
 See [Authentication](authentication.md) for the token contract, LDAP prerequisites,
