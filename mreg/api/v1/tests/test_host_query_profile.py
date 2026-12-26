@@ -143,3 +143,14 @@ class HostQueryProfileTestCase(MregAPITestCase):
         updates = [q for q in queries if q["sql"].startswith('UPDATE "host" SET')]
         self.assertEqual(len(updates), 1)
         self.assertEqual(History.objects.filter(name=self.first_host_name, action="update").count(), 1)
+
+    def test_host_history_supports_field_filters_and_long_usernames(self):
+        import json
+        from mreg.models.base import History
+
+        self.user.username = "a" * 100
+        self.user.save()
+        self.assert_patch(f"/hosts/{self.first_host_name}", {"comment": "queryable"})
+        entry = History.objects.get(user=self.user.username, data__update__comment="queryable")
+        result = self.assert_get("/history/?data__update__comment=queryable").data["results"][0]
+        self.assertEqual(json.loads(result["data"]), entry.data)

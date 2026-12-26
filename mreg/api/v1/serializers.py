@@ -1,4 +1,5 @@
 import ipaddress
+import json
 
 from django.contrib.auth.models import Group
 from django.utils import timezone
@@ -248,6 +249,13 @@ class PtrOverrideSerializer(ValidationMixin, serializers.ModelSerializer):
 
 
 class HistorySerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        # Keep the historical v1 format for CRUD entries, including migrated rows.
+        if instance.user != "system-signals" and instance.action in {"create", "update", "destroy"} and isinstance(instance.data, dict):
+            result["data"] = json.dumps(instance.data)
+        return result
+
 
     class Meta:
         model = History

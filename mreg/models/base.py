@@ -130,7 +130,7 @@ class History(models.Model):
     """
 
     timestamp = models.DateTimeField(auto_now_add=True)
-    user = models.CharField(max_length=64)
+    user = models.CharField(max_length=150)
     resource = models.CharField(max_length=64)
     name = models.CharField(max_length=255)
     model_id = models.PositiveIntegerField()
