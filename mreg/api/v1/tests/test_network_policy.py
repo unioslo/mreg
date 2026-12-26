@@ -1096,6 +1096,20 @@ class NetworkPolicyTestCase(ParametrizedTestCase, MregAPITestCase):
         self.assertEqual(res.json()["global_name"], None)
 
     @override_settings(MREG_MAX_COMMUNITES_PER_NETWORK=1)
+    def test_network_limit_and_name_generation_agree(self):
+        _, _, network, _, _ = self.create_policy_setup()
+        with self.settings(MREG_MAP_GLOBAL_COMMUNITY_NAMES=True):
+            for limit, name in ((2, "second"), (0, "third")):
+                network.max_communities = limit
+                network.save()
+                response = self.assert_post_and_201(f"{NETWORK_ENDPOINT}{network.network}/communities/", {"name": name})
+                self.assertTrue(response.data["global_name"])
+            with self.settings(MREG_MAX_COMMUNITES_PER_NETWORK=0):
+                network.max_communities = None
+                network.save()
+                self.assert_post_and_201(f"{NETWORK_ENDPOINT}{network.network}/communities/", {"name": "fourth"})
+
+    @override_settings(MREG_MAX_COMMUNITES_PER_NETWORK=1)
     def test_max_communities_per_network(self):
         """Test that we can only have a certain number of communities per network."""
         _, _, network, _, _ = self.create_policy_setup()

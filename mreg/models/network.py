@@ -63,7 +63,10 @@ class Network(BaseModel):
         
         This is either defined on the network itself, of from the global setting.
         """
-        return self.max_communities or getattr(settings, "MREG_MAX_COMMUNITES_PER_NETWORK", None)
+        limit = self.max_communities
+        if limit is None:
+            limit = getattr(settings, "MREG_MAX_COMMUNITES_PER_NETWORK", None)
+        return limit or None
             
 
     def get_reserved_ipaddresses(self):
