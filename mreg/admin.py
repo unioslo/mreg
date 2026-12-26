@@ -17,7 +17,11 @@ def _token(user):
 
 @admin.register(User)
 class MregUserAdmin(UserAdmin):
-    list_display = (*UserAdmin.list_display, "token_last_used", "token_expiry", "token_status")
+    list_display = ("username", "token_status", "token_expiry", "token_last_used", "is_staff", "email", "first_name", "last_name")
+
+    class Media:
+        css = {"all": ("mreg/user-admin.css",)}
+
     list_select_related = ("auth_token__expiringtoken",)
     actions = ("revoke_tokens",)
 
