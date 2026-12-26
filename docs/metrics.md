@@ -92,7 +92,7 @@ Metrics are exposed at the following endpoint: `/api/meta/metrics`.
   - Type: Histogram
   - Labels: operation
   - Unit: seconds
-  - Description: Duration of LDAP operations (initialize, bind, unbind) invoked by the health check.
+  - Description: Duration of LDAP operations (initialize, start_tls, bind, unbind) invoked by the health check.
   - Buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5]
 
 - Name: mreg_ldap_call_failures_total
@@ -113,7 +113,8 @@ Metrics are exposed at the following endpoint: `/api/meta/metrics`.
 - Timing uses monotonic clocks to avoid wall-clock skew.
 - The metrics endpoint (/api/meta/metrics) is not instrumented and is tolerant to a trailing slash.
 - Gauges are carefully paired to prevent underflow.
-- For multi-process deployments, ensure Prometheus client multiprocess mode is configured or scrape per-worker and aggregate in Prometheus.
+- The container uses `--config python:mregsite.gunicorn`. The master creates a fresh temporary directory before workers import the app. Leave preloading off. The scrape includes all workers, preserves cumulative counters across worker restarts and drops in-flight gauges for departed workers. The master removes its directory on shutdown.
+- Scrape each instance separately. Restrict the unauthenticated metrics endpoint to your monitoring network at the proxy. Single-process deployments leave `PROMETHEUS_MULTIPROC_DIR` unset.
 - Avoid building dashboards/alerts on high-cardinality labels; stick to method/path/status/exception.
 
 ## Alerting Examples
