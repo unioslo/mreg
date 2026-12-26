@@ -30,6 +30,7 @@ class HostContact(BaseModel):
     class Meta:
         db_table = "host_contact"
         verbose_name = "host contact"
+        ordering = ("pk",)
         
     def __str__(self):
         return self.email
@@ -93,50 +94,36 @@ class Host(ForwardZoneMember):
         """
         contact, _ = HostContact.objects.get_or_create(email=email)
         # Check if this contact is already associated with this host
-        if contact in self.contacts.all():
+        if self.contacts.filter(pk=contact.pk).exists():
             return (contact, False)
         self.contacts.add(contact)
         return (contact, True)
     
+    @transaction.atomic
     def add_contacts(self, emails: list[str]) -> dict[str, list[str]]:
-        """
-        Add multiple contact emails to this host.
-        
-        Args:
-            emails: List of email addresses to add
-            
-        Returns:
-            dict: Result dictionary with keys:
-                - added: List of successfully added emails
-                - already_exists: List of emails that already existed
-                - invalid: List of invalid email addresses
-        """
+        """Classify in request order, then insert validated contacts and links in batches."""
         from django.core.exceptions import ValidationError
-        
-        added = []
-        already_exists = []
-        invalid_emails = []
-        
+
+        attached = set(self.contacts.values_list("email", flat=True))
+        added, duplicates, invalid = [], [], []
         for email in emails:
+            if email in attached:
+                duplicates.append(email)
+                continue
             try:
-                contact, created = self._add_contact(email)
-                if created:
-                    added.append(email)
-                else:
-                    already_exists.append(email)
-            except ValidationError as e:
-                # Extract email validation errors from Django ValidationError
-                # Check if error_dict exists and contains 'email' key
-                if hasattr(e, 'error_dict') and e.error_dict and 'email' in e.error_dict:
-                    invalid_emails.append(email)
-                else:
+                HostContact(email=email).full_clean(validate_unique=False)
+            except ValidationError as exc:
+                if "email" not in getattr(exc, "error_dict", {}):
                     raise
-        
-        return {
-            'added': added,
-            'already_exists': already_exists,
-            'invalid': invalid_emails,
-        }
+                invalid.append(email)
+                continue
+            attached.add(email)
+            added.append(email)
+        if added:
+            HostContact.objects.bulk_create([HostContact(email=email) for email in added], ignore_conflicts=True)
+            contacts = HostContact.objects.select_for_update().filter(email__in=added).order_by("pk")
+            self.contacts.add(*contacts)
+        return {"added": added, "already_exists": duplicates, "invalid": invalid}
 
     def remove_contact(self, email: str) -> bool:
         """
@@ -150,7 +137,7 @@ class Host(ForwardZoneMember):
         """
         try:
             contact = HostContact.objects.get(email=email)
-            if contact in self.contacts.all():
+            if self.contacts.filter(pk=contact.pk).exists():
                 self.contacts.remove(contact)
                 return True
             return False

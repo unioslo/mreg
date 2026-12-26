@@ -613,14 +613,17 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
             return Response({"removed": removed_emails})
         emails = payload.validated_data["emails"]
 
-        removed = []
-        not_found = []
+        existing = {contact.email: contact for contact in host.contacts.filter(email__in=emails)}
+        removed, not_found, contacts = [], [], []
         for email in emails:
-            success = host.remove_contact(email)
-            if success:
-                removed.append(email)
-            else:
+            contact = existing.pop(email, None)
+            if contact is None:
                 not_found.append(email)
+            else:
+                removed.append(email)
+                contacts.append(contact)
+        if contacts:
+            host.contacts.remove(*contacts)
 
         response_data = {
             "removed": removed,

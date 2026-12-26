@@ -443,14 +443,15 @@ def send_event_host_removed(sender, instance, **kwargs):
 
 
 @receiver(m2m_changed, sender=Host.contacts.through)
-def cleanup_orphaned_contacts(sender, instance, action, pk_set, **kwargs):
-    """
-    Clean up HostContact instances that are no longer associated with any hosts.
-    This runs when contacts are removed from a host or when a host is deleted.
-    """
-    if action in ("post_remove", "post_clear"):
-        # Clean up any contacts that are now orphaned
-        HostContact.objects.filter(hosts__isnull=True).delete()
+def cleanup_orphaned_contacts(sender, instance, action, pk_set, reverse, **kwargs):
+    if reverse:
+        if action in ("post_remove", "post_clear"):
+            HostContact.objects.filter(pk=instance.pk, hosts__isnull=True).delete()
+    elif action == "pre_clear":
+        instance._cleared_contacts = list(instance.contacts.values_list("pk", flat=True))
+    elif action in ("post_remove", "post_clear"):
+        ids = pk_set if action == "post_remove" else instance._cleared_contacts
+        HostContact.objects.filter(pk__in=ids, hosts__isnull=True).delete()
 
 
 @receiver(pre_delete, sender=Host)
@@ -471,15 +472,8 @@ def cleanup_contacts_after_host_delete(sender, instance, **kwargs):
     """
     Clean up orphaned contacts after a host is deleted.
     """
-    # Check if any of the contacts from this host are now orphaned
-    if hasattr(instance, '_contact_ids_to_check'):
-        for contact_id in instance._contact_ids_to_check:
-            try:
-                contact = HostContact.objects.get(id=contact_id)
-                if not contact.hosts.exists():
-                    contact.delete()
-            except HostContact.DoesNotExist:
-                pass
+    ids = getattr(instance, "_contact_ids_to_check", ())
+    HostContact.objects.filter(pk__in=ids, hosts__isnull=True).delete()
 
 
 def _log_object_event(event, model, instance, level="info"):
