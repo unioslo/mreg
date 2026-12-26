@@ -209,3 +209,16 @@ class APIZonefileTestCase(MregAPITestCase):
         self.assertEqual(qualify("mx.otherexample.org", "example.org"), "mx.otherexample.org.")
         self.assertEqual(qualify("example.org", "example.org"), "@")
         self.assertEqual(qualify("mx.example.org", "example.org"), "mx")
+
+    def test_move_marks_both_most_specific_reverse_zones(self):
+        parent = self.create_reverse_zone("0.192.in-addr.arpa")
+        source = self.create_reverse_zone("2.0.192.in-addr.arpa")
+        target = self.create_reverse_zone("3.0.192.in-addr.arpa")
+        host = Host.objects.get(name="host1.example.org")
+        address = Ipaddress.objects.create(host=host, ipaddress="192.0.2.55")
+        ReverseZone.objects.update(updated=False)
+        self.assert_patch(f"/ipaddresses/{address.pk}", {"ipaddress": "192.0.3.55"})
+        self.assertCountEqual(ReverseZone.objects.filter(updated=True), [source, target])
+        self.assertNotIn("host1.example.org", self._get_zone(source))
+        self.assertIn("host1.example.org", self._get_zone(target))
+        self.assertNotIn("host1.example.org", self._get_zone(parent))

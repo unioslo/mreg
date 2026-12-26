@@ -137,7 +137,8 @@ class ReverseZone(BaseZone):
     @staticmethod
     def get_zone_by_ip(ip):
         """Search and return a zone which contains an IP address."""
-        return ReverseZone.objects.filter(network__net_contains=ip).first()
+        zones = ReverseZone.objects.filter(network__net_contains_or_equals=ip)
+        return max(zones, key=lambda zone: zone.network.prefixlen, default=None)
 
     def _get_excluded_ranges(self):
         """

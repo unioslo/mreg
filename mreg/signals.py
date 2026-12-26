@@ -14,6 +14,7 @@ from django.db.models.signals import (
     pre_save,
 )
 from django.dispatch import receiver
+from django.utils import timezone
 
 from django_auth_ldap.backend import populate_user
 
@@ -130,9 +131,12 @@ def _common_update_zone(signal, sender, instance):
 
     if hasattr(instance, "host"):
         zones.add(instance.host.zone)
-        if signal == "pre_save" and instance.host.id:
-            oldzone = Host.objects.get(id=instance.host.id).zone
-            zones.add(oldzone)
+        if signal == "pre_save" and instance.pk:
+            previous = sender.objects.select_related("host__zone").filter(pk=instance.pk).first()
+            if previous is not None:
+                zones.add(previous.host.zone)
+                if sender in (Ipaddress, PtrOverride):
+                    zones.add(_get_zone_for_ip(previous.ipaddress))
 
     if sender in (Ipaddress, PtrOverride):
         zone = _get_zone_for_ip(instance.ipaddress)
@@ -155,10 +159,10 @@ def _common_update_zone(signal, sender, instance):
                 for i in model.objects.filter(host=instance):
                     zones.add(_get_zone_for_ip(i.ipaddress))
 
-    for zone in zones:
-        if zone:
-            zone.updated = True
-            zone.save()
+    for model in (ForwardZone, ReverseZone):
+        ids = [zone.pk for zone in zones if isinstance(zone, model)]
+        if ids:
+            model.objects.filter(pk__in=ids).update(updated=True, updated_at=timezone.now())
 
 
 @receiver(pre_save, sender=Cname)
