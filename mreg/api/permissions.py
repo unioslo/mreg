@@ -361,7 +361,7 @@ class HostGroupPermission(IsAuthenticated):
         user = User.from_request(request)
         if user.is_mreg_superuser or user.is_mreg_hostgroup_admin:
             return True
-        if 'description' in validated_serializer.validated_data:
+        if validated_serializer.validated_data.keys() == {"description"}:
             return self._request_user_is_owner(view.get_object(), request)
         return False
 

@@ -1,6 +1,7 @@
 from abc import ABC
 from typing import ClassVar
 
+from django.db import transaction
 from django.db.models import Model
 from django.shortcuts import get_object_or_404
 
@@ -105,6 +106,7 @@ class M2MList(M2MBase, ABC):
         self.m2mrelation = getattr(self.object, self.m2m_field)
         return self.m2mrelation.all().order_by('name')
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         qs = self.get_queryset()
         if "name" in request.data:
@@ -112,7 +114,8 @@ class M2MList(M2MBase, ABC):
             if qs.filter(name=name).exists():
                 raise Conflict(f'{name} already in {self.m2m_field}')
             if self.m2m_create_if_missing:
-                instance, created = self.m2m_object.objects.get_or_create(name=name)
+                self.check_m2m_update_permission(request)
+                instance, _ = self.m2m_object.objects.get_or_create(name=name)
             else:
                 try:
                     instance = self.m2m_object.objects.get(name=name)
