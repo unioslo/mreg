@@ -7,7 +7,7 @@ from django.db import transaction
 from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
 from django_filters import rest_framework as rest_filters
-from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema, extend_schema_view
 from rest_framework import filters, generics, status
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import (NotFound,
@@ -370,10 +370,10 @@ class HinfoDetail(HostPermissionsUpdateDestroy, LowerCaseLookupMixin, MregRetrie
     serializer_class = HinfoSerializer
 
 
-def _host_prefetcher(qs):
-    mappings = HostCommunityMapping.objects.select_related("community__network").prefetch_related(
-        Prefetch("community__hosts", queryset=Host.objects.only("name")),
-    )
+def _host_prefetcher(qs, *, include_community_hosts=True):
+    mappings = HostCommunityMapping.objects.select_related("community__network")
+    if include_community_hosts:
+        mappings = mappings.prefetch_related(Prefetch("community__hosts", queryset=Host.objects.only("name")))
     if settings.MREG_MAP_GLOBAL_COMMUNITY_NAMES:
         mappings = mappings.select_related("community__network__policy").prefetch_related(
             Prefetch("community__network__communities", queryset=Community.objects.only("id", "network").order_by("pk"),
@@ -388,6 +388,10 @@ def _host_prefetcher(qs):
     )
 
 
+@extend_schema_view(get=extend_schema(parameters=[
+    OpenApiParameter("include_community_hosts", OpenApiTypes.BOOL, default=True,
+                     description="Set false to return null for nested community host lists and avoid repeated rosters."),
+]))
 class HostList(HostPermissionsListCreateAPIView):
     """
     List complete host records.
@@ -407,8 +411,15 @@ class HostList(HostPermissionsListCreateAPIView):
     serializer_class = HostSerializer
     filterset_class = HostFilterSet
 
+    def _include_community_hosts(self):
+        value = self.request.query_params.get("include_community_hosts", "true")
+        return self.request.method != "GET" or value.lower() not in {"false", "0"}
+
     def get_queryset(self):
-        return _host_prefetcher(super().get_queryset())
+        return _host_prefetcher(super().get_queryset(), include_community_hosts=self._include_community_hosts())
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), "include_community_hosts": self._include_community_hosts()}
 
     @extend_schema(request=HostCreateSerializer)
     @transaction.atomic

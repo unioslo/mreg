@@ -202,3 +202,17 @@ class HostQueryProfileTestCase(MregAPITestCase):
                 self.client.patch(f"/api/v1/hosts/{host.name}", {"comment": "not committed"}, format="json")
         host.refresh_from_db()
         self.assertEqual(host.comment, original)
+
+    def test_optional_community_rosters(self):
+        with CaptureQueriesContext(connection) as full_queries:
+            full = self.assert_get("hosts/")
+        with CaptureQueriesContext(connection) as compact_queries:
+            compact = self.assert_get("hosts/?include_community_hosts=false")
+        self.assertLess(len(compact_queries), len(full_queries))
+        self.assertLess(len(compact.content), len(full.content))
+        expected = full.json()
+        for host in expected["results"]:
+            for mapping in host["communities"]:
+                self.assertTrue(mapping["community"]["hosts"])
+                mapping["community"]["hosts"] = None
+        self.assertEqual(compact.json(), expected)

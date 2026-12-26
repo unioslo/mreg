@@ -43,9 +43,14 @@ class CommunitySerializer(serializers.ModelSerializer):
     def get_network_cidr(self, obj) -> str:
         return str(obj.network.network)
 
-    def get_hosts(self, obj) -> list[str]:
-        # values_list() would bypass the prefetched membership queryset.
-        return [host.name for host in obj.hosts.all()]
+    def get_hosts(self, obj) -> list[str] | None:
+        if not self.context.get("include_community_hosts", True):
+            return None
+        rosters = self.context.setdefault("community_rosters", {})
+        if obj.pk not in rosters:
+            # values_list() would bypass the prefetched membership queryset.
+            rosters[obj.pk] = [host.name for host in obj.hosts.all()]
+        return rosters[obj.pk]
 
     def get_global_name(self, obj) -> str | None:
         # Only map if the setting is enabled.
