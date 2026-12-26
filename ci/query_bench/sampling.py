@@ -189,7 +189,10 @@ def build_cases(suite, checkout, report):
 
         def benchmark(case, definition=definition, record=record):
             try:
-                sample = measure(case, definition, suite, checkout)
+                from django.test import override_settings
+
+                with override_settings(**definition.get("settings", {})):
+                    sample = measure(case, definition, suite, checkout)
             except MissingBenchmark as exc:
                 record.update(status="missing", reason=str(exc))
                 case.skipTest(str(exc))

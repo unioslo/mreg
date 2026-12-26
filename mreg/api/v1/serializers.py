@@ -60,15 +60,13 @@ class CommunitySerializer(serializers.ModelSerializer):
         if policy and policy.community_template_pattern:
             prefix = policy.community_template_pattern
         
-        # Retrieve all communities for the network in a stable order (using pk).
-        communities = obj.network.communities.order_by("pk")
-        communities_list = list(communities)
-
-        try:
-            index = communities_list.index(obj) + 1
-        except ValueError:
-            index = None
-
+        positions = self.context.setdefault("community_positions", {})
+        if network.pk not in positions:
+            ordered = getattr(network, "ordered_communities", None)
+            if ordered is None:
+                ordered = network.communities.only("pk").order_by("pk")
+            positions[network.pk] = {item.pk: i for i, item in enumerate(ordered, 1)}
+        index = positions[network.pk].get(obj.pk)
         if index is None:
             raise ValueError({"error": f"Community {obj} not found in network {obj.network}"})
 

@@ -120,6 +120,17 @@ class HostQueryProfileTestCase(MregAPITestCase):
         full = self._count_get("hosts/", expected_results=NUM_HOSTS)
         self.assertLessEqual(full, small)
 
+    @override_settings(MREG_MAP_GLOBAL_COMMUNITY_NAMES=True)
+    def test_mapped_community_query_count(self):
+        from mreg.models.network_policy import NetworkPolicy
+
+        policy = NetworkPolicy.objects.create(name="mapped", community_template_pattern="private")
+        Network.objects.update(policy=policy)
+        self.test_host_list_query_count()
+        records = self.assert_get("hosts/?page_size=2").data["results"]
+        for host in records:
+            self.assertCountEqual([row["community"]["global_name"] for row in host["communities"]], ["private01", "private02"])
+
     def test_host_detail_query_count(self):
         path = f"hosts/{self.first_host_name}"
         full = self._count_get(path)

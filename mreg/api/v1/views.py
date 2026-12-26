@@ -2,6 +2,7 @@ import bisect
 import ipaddress
 from collections import Counter, defaultdict
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
@@ -367,19 +368,20 @@ class HinfoDetail(HostPermissionsUpdateDestroy, LowerCaseLookupMixin, MregRetrie
 
 
 def _host_prefetcher(qs):
+    mappings = HostCommunityMapping.objects.select_related("community__network").prefetch_related(
+        Prefetch("community__hosts", queryset=Host.objects.only("name")),
+    )
+    if settings.MREG_MAP_GLOBAL_COMMUNITY_NAMES:
+        mappings = mappings.select_related("community__network__policy").prefetch_related(
+            Prefetch("community__network__communities", queryset=Community.objects.only("id", "network").order_by("pk"),
+                     to_attr="ordered_communities"),
+        )
     return qs.prefetch_related(
         "bacnetid", "cnames", "hinfo", "loc", "mxs", "ptr_overrides", "txts",
         "srvs", "naptrs", "sshfp_set", "hostgroups", "hostpolicyroles", "contacts",
     ).prefetch_related(
         Prefetch("ipaddresses", queryset=Ipaddress.objects.order_by("ipaddress")),
-        Prefetch(
-            "hostcommunitymapping_set",
-            # community__network is needed because CommunitySerializer
-            # serializes the network CIDR for every mapping.
-            queryset=HostCommunityMapping.objects.select_related("community__network").prefetch_related(
-                Prefetch("community__hosts", queryset=Host.objects.only("name")),
-            ),
-        ),
+        Prefetch("hostcommunitymapping_set", queryset=mappings),
     )
 
 

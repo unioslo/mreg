@@ -4,6 +4,12 @@
   "settings": {"MREG_MAP_GLOBAL_COMMUNITY_NAMES": false},
   "benchmarks": [
     {
+      "label": "hosts/list/mapped/100",
+      "fixture": "mreg.api.v1.tests.test_host_query_profile.HostQueryProfileTestCase",
+      "settings": {"MREG_MAP_GLOBAL_COMMUNITY_NAMES": true},
+      "path": "/api/v1/hosts/"
+    },
+    {
       "label": "hosts/list/100",
       "fixture": "mreg.api.v1.tests.test_host_query_profile.HostQueryProfileTestCase",
       "path": "/api/v1/hosts/"
