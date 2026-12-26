@@ -95,7 +95,7 @@ class HostPolicyPermissionsUpdateDestroy(M2MPermissions,
 
 class HostPolicyAtomList(HostPolicyAtomLogMixin, LowerCaseLookupMixin, MregListCreateAPIView):
 
-    queryset = HostPolicyAtom.objects.all()
+    queryset = HostPolicyAtom.objects.prefetch_related("roles")
     serializer_class = serializers.HostPolicyAtomSerializer
     permission_classes = (IsSuperOrHostPolicyAdminOrReadOnly, )
     lookup_field = 'name'
@@ -111,22 +111,23 @@ class HostPolicyAtomList(HostPolicyAtomLogMixin, LowerCaseLookupMixin, MregListC
 
 class HostPolicyAtomDetail(HostPolicyAtomLogMixin, LowerCaseLookupMixin, MregRetrieveUpdateDestroyAPIView):
 
-    queryset = HostPolicyAtom.objects.all()
+    queryset = HostPolicyAtom.objects.prefetch_related("roles")
     serializer_class = serializers.HostPolicyAtomSerializer
     permission_classes = (IsSuperOrHostPolicyAdminOrReadOnly, )
     lookup_field = 'name'
 
 
 def _role_prefetcher(qs):
-    return qs.prefetch_related(Prefetch(
-               'hosts', queryset=Host.objects.order_by('name'))
-               ).prefetch_related(Prefetch(
-                'atoms', queryset=HostPolicyAtom.objects.order_by('name')))
+    return qs.prefetch_related(
+        Prefetch("hosts", queryset=Host.objects.order_by("name")),
+        Prefetch("atoms", queryset=HostPolicyAtom.objects.order_by("name")),
+        "labels",
+    )
 
 
 class HostPolicyRoleList(HostPolicyRoleLogMixin, LowerCaseLookupMixin, MregListCreateAPIView):
 
-    queryset = HostPolicyRole.objects.all()
+    queryset = _role_prefetcher(HostPolicyRole.objects.all())
     serializer_class = serializers.HostPolicyRoleSerializer
     permission_classes = (IsSuperOrHostPolicyAdminOrReadOnly, )
     lookup_field = 'name'
@@ -141,13 +142,10 @@ class HostPolicyRoleList(HostPolicyRoleLogMixin, LowerCaseLookupMixin, MregListC
 
 class HostPolicyRoleDetail(HostPolicyRoleLogMixin, LowerCaseLookupMixin, MregRetrieveUpdateDestroyAPIView):
 
-    queryset = HostPolicyRole.objects.all()
+    queryset = _role_prefetcher(HostPolicyRole.objects.all())
     serializer_class = serializers.HostPolicyRoleSerializer
     permission_classes = (IsSuperOrHostPolicyAdminOrReadOnly, )
     lookup_field = 'name'
-
-    def get_queryset(self):
-        return _role_prefetcher(super().get_queryset())
 
 
 class HostPolicyM2MList(HostPolicyRoleLogMixin, M2MList,

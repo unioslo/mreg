@@ -62,10 +62,11 @@ class HostGroupPermissionsUpdateDestroy(HostGroupLogMixin,
 
 
 def _hostgroup_prefetcher(qs):
-    return qs.prefetch_related(Prefetch(
-                 'hosts', queryset=Host.objects.order_by('name'))
-                ).prefetch_related(Prefetch(
-                 'owners', queryset=Group.objects.order_by('name')))
+    return qs.prefetch_related(
+        Prefetch("hosts", queryset=Host.objects.order_by("name")),
+        Prefetch("owners", queryset=Group.objects.order_by("name")),
+        "groups", "parent",
+    )
 
 
 class HostGroupList(HostGroupLogMixin, LowerCaseLookupMixin, MregListCreateAPIView):
@@ -77,7 +78,7 @@ class HostGroupList(HostGroupLogMixin, LowerCaseLookupMixin, MregListCreateAPIVi
     Creates a new hostgroup object.
     """
 
-    queryset = HostGroup.objects.all()
+    queryset = _hostgroup_prefetcher(HostGroup.objects.all())
     serializer_class = serializers.HostGroupSerializer
     permission_classes = (IsSuperOrGroupAdminOrReadOnly, )
     filterset_class = HostGroupFilterSet

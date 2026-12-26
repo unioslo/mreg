@@ -911,7 +911,9 @@ class NetworkList(MregListCreateAPIView):
     Create a new network. The new network can't overlap with any existing networks.
     """
 
-    queryset = Network.objects.all().prefetch_related("excluded_ranges")
+    queryset = Network.objects.select_related("policy").prefetch_related(
+        "excluded_ranges", "policy__network_policy_attribute_values__attribute", "communities__hosts",
+    )
     serializer_class = NetworkSerializer
     permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
     lookup_field = "network"
