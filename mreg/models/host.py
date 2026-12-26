@@ -281,6 +281,11 @@ class Host(ForwardZoneMember):
             raise NotAcceptable("Host has no IP addresses, cannot add to community.")
 
         resolved_ip, resolved_comm = self._resolve_community_mapping(community, ipaddress)
+        resolved_ip = Ipaddress.objects.select_for_update().get(pk=resolved_ip.pk)
+        if resolved_ip.host_id != self.pk or not Network.objects.filter(
+            pk=resolved_comm.network_id, network__net_contains_or_equals=resolved_ip.ipaddress
+        ).exists():
+            raise NotAcceptable("Address changed during community assignment.")
         try:
             net = Network.objects.get(network__net_contains=resolved_ip.ipaddress)
         except Network.DoesNotExist:  # pragma: no cover

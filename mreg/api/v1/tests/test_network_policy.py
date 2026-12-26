@@ -978,6 +978,18 @@ class NetworkPolicyTestCase(ParametrizedTestCase, MregAPITestCase):
         self.assertEqual(HostCommunityMapping.objects.filter(host=host, community=community).count(), 0)
 
     @override_settings(MREG_REQUIRE_MAC_FOR_BINDING_IP_TO_COMMUNITY=False)
+    def test_binding_is_address_specific(self):
+        _, community, _, host, bound = self.create_policy_setup()
+        host.add_to_community(community)
+        free = Ipaddress.objects.create(host=host, ipaddress="10.0.0.18")
+        self.assert_patch(f"/ipaddresses/{free.pk}", {"ipaddress": "192.0.2.5"})
+        self.assert_patch_and_400(f"/ipaddresses/{free.pk}", {"ipaddress": bound.ipaddress})
+        other = Host.objects.create(name="other.example.org")
+        self.assert_patch_and_409(f"/ipaddresses/{bound.pk}", {"host": other.pk})
+        with self.settings(MREG_REQUIRE_MAC_FOR_BINDING_IP_TO_COMMUNITY=True):
+            self.assert_patch_and_409(f"/ipaddresses/{bound.pk}", {"macaddress": ""})
+
+    @override_settings(MREG_REQUIRE_MAC_FOR_BINDING_IP_TO_COMMUNITY=False)
     def test_change_ip_of_host_to_outside_of_community_gives_409(self):
         """Test changing the IP of a host to an IP outside the community."""
         _, community, _, host, ip = self.create_policy_setup()

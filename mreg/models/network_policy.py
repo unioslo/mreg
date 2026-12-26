@@ -188,7 +188,7 @@ class HostCommunityMapping(BaseModel):
     community = models.ForeignKey(Community, on_delete=models.CASCADE)
 
     class Meta:
-        unique_together = ("host", "ipaddress", "community")
+        constraints = [models.UniqueConstraint(fields=["ipaddress"], name="unique_community_per_address")]
         db_table = "host_community_mapping"
         verbose_name = "host community mapping"
 
