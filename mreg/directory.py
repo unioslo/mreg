@@ -65,6 +65,15 @@ def validate_directory_settings() -> None:
         raise ImproperlyConfigured("Directory refresh requires ATOMIC_REQUESTS=False so failed requests retain denial/retry state.")
 
 
+def ldap_connection_options(options: dict[int, Any]) -> dict[int, Any]:
+    """Apply bounded connection and operation timeouts to deployment options."""
+    return {
+        **options,
+        ldap.OPT_NETWORK_TIMEOUT: settings.MREG_LDAP_TIMEOUT_SECONDS,
+        ldap.OPT_TIMEOUT: settings.MREG_LDAP_TIMEOUT_SECONDS,
+    }
+
+
 class _TimedLDAP:
     """Set python-ldap's result timeout before the backend binds or searches."""
 
@@ -88,11 +97,7 @@ class DirectoryLDAPBackend(LDAPBackend):
         # Library caches must not make a successful refresh appear newer than its data.
         self.settings.CACHE_TIMEOUT = 0
         self.settings.ALWAYS_UPDATE_USER = True
-        self.settings.CONNECTION_OPTIONS = {
-            **self.settings.CONNECTION_OPTIONS,
-            ldap.OPT_NETWORK_TIMEOUT: settings.MREG_LDAP_TIMEOUT_SECONDS,
-            ldap.OPT_TIMEOUT: settings.MREG_LDAP_TIMEOUT_SECONDS,
-        }
+        self.settings.CONNECTION_OPTIONS = ldap_connection_options(self.settings.CONNECTION_OPTIONS)
 
     @property
     def ldap(self) -> _TimedLDAP:

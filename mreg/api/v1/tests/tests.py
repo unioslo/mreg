@@ -598,6 +598,36 @@ class APIHealthLDAPTestCase(MregAPITestCase):
         )
         self.mock_connection.unbind_s.assert_called_once()
 
+    def test_tls_before_bind(self):
+        with self.settings(AUTH_LDAP_CONNECTION_OPTIONS={ldap.OPT_REFERRALS: 0}, MREG_LDAP_TIMEOUT_SECONDS=3):
+            self.assert_get("/api/meta/health/ldap")
+        self.assertEqual(self.mock_connection.timeout, 3)
+        self.mock_connection.assert_has_calls([
+            mock.call.set_option(ldap.OPT_REFERRALS, 0),
+            mock.call.set_option(ldap.OPT_NETWORK_TIMEOUT, 3),
+            mock.call.set_option(ldap.OPT_TIMEOUT, 3),
+            mock.call.start_tls_s(),
+            mock.call.simple_bind_s(settings.AUTH_LDAP_BIND_DN, settings.AUTH_LDAP_BIND_PASSWORD),
+            mock.call.unbind_s(),
+        ])
+
+    def test_tls_failure_prevents_bind(self):
+        self.mock_connection.start_tls_s.side_effect = ldap.LDAPError()
+        self._assert_get_and_status("/api/meta/health/ldap", 503)
+        self.mock_connection.simple_bind_s.assert_not_called()
+        self.mock_connection.unbind_s.assert_called_once()
+
+    def test_no_cleartext_password_bind(self):
+        with self.settings(AUTH_LDAP_START_TLS=False, AUTH_LDAP_BIND_PASSWORD="example"):
+            self._assert_get_and_status("/api/meta/health/ldap", 503)
+        self.mock_connection.simple_bind_s.assert_not_called()
+
+    def test_ldaps_has_no_second_handshake(self):
+        with self.settings(AUTH_LDAP_SERVER_URI="ldaps://ldap.example.org"):
+            self.assert_get("/api/meta/health/ldap")
+        self.mock_connection.start_tls_s.assert_not_called()
+        self.mock_connection.simple_bind_s.assert_called_once()
+
     def test_health_ldap_503_unavailable_ldap_error(self) -> None:
         """Test LDAP health check when connection fails with LDAPError."""
         self.client = self.get_token_client(superuser=False)
