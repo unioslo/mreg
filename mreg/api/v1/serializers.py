@@ -92,15 +92,8 @@ class ForwardZoneMixin(ValidationMixin):
     def validate(self, data):
         data = super().validate(data)
         if data.get('name'):
-            hostname = data['name']
-            zone = ForwardZone.get_zone_by_hostname(hostname)
-            if zone is not None and zone.name != hostname:
-                for delegation in zone.delegations.all(): # type: ignore (reverse relation)
-                    if hostname == delegation.name or hostname.endswith(f".{delegation.name}"):
-                        # this host is in a delegation
-                        zone = None
-                        break
-            data['zone'] = zone
+            zone, delegation = ForwardZone.resolve_hostname(data["name"])
+            data["zone"] = None if delegation else zone
         return data
 
 

@@ -52,20 +52,12 @@ def clear_none(value):
 
 
 def qualify(name, zone, shortform=True):
-    """
-    Appends a punctuation mark to fully qualified names within a given zone.
-    If the parameter name is in the zone given, it will strip the zone suffix
-    and not end with a punctuation mark.
-    :param name: Name to check
-    :param zone: Zone where name might be
-    :param shortform: Wheter to remove zone from name, or not
-    :return: String with punctuation appended or unchanged
-    """
-    if name.endswith(zone) and shortform:
-        name = re.sub('(.?%s)$' % zone, '', name)
-    elif not name.endswith("."):
-        name += '.'
-    return name
+    """Shorten only complete in-zone labels. External names must be absolute."""
+    if shortform and name == zone:
+        return "@"
+    if shortform and name.endswith("." + zone):
+        return name.removesuffix("." + zone)
+    return name if name.endswith(".") else name + "."
 
 
 def idna_encode(entry):

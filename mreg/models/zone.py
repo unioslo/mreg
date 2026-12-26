@@ -3,6 +3,7 @@ from collections import defaultdict, namedtuple
 from datetime import timedelta
 
 from django.db import DatabaseError, models, transaction
+from django.db.models.functions import Length
 from django.utils import timezone
 from netfields import CidrAddressField, NetManager
 
@@ -99,28 +100,21 @@ class ForwardZone(BaseZone):
         verbose_name = "forward zone"
 
     @staticmethod
-    def get_zone_by_hostname(name):
-        """Get zone by hostname.
-        Return zone or None if not found."""
+    def suffixes(name):
+        labels = name.lower().split(".")
+        return [".".join(labels[i:]) for i in range(len(labels))]
 
-        def _get_reverse_order(data):
-            """Return data with longest names first"""
-            # We must sort the zones to assert that foo.example.org hosts
-            # does not end up in the example.org zone.  This is achieved by
-            # spelling the zone postfix backwards and sorting the resulting
-            # list backwards
-            lst = [str(x.name)[::-1] for x in data]
-            t = range(len(lst))
-            for i in sorted(t, key=lambda i: lst[i], reverse=True):
-                yield data[i]
+    @classmethod
+    def get_zone_by_hostname(cls, name):
+        return cls.objects.filter(name__in=cls.suffixes(name)).order_by(Length("name").desc()).first()
 
-        zones = ForwardZone.objects.all()
-        for zone in _get_reverse_order(zones):
-            if zone.name == name:
-                return zone
-            elif name.endswith(f".{zone.name}"):
-                return zone
-        return None
+    @classmethod
+    def resolve_hostname(cls, name):
+        zone = cls.get_zone_by_hostname(name)
+        if zone is None or zone.name == name.lower():
+            return zone, None
+        delegation = zone.delegations.filter(name__in=cls.suffixes(name)).order_by(Length("name").desc()).first()
+        return zone, delegation
 
 
 class ReverseZone(BaseZone):
