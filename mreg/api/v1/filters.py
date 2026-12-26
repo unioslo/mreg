@@ -165,10 +165,14 @@ class HostFilterSet(filters.FilterSet):
 
     @classmethod
     def get_filters(cls):
-        return {
-            **super().get_filters(),
-            **lookup_aliases("contact", "contacts__email", STRING_OPERATORS),
-        }
+        result = super().get_filters()
+        result.update(lookup_aliases("contact", "contacts__email", STRING_OPERATORS))
+        # django-filter applies DISTINCT only when the user supplies a value.
+        many = {f.name for f in Host._meta.get_fields() if f.one_to_many or f.many_to_many}
+        for item in result.values():
+            if item.field_name.partition("__")[0] in many:
+                item.distinct = True
+        return result
 
     class Meta:
         model = Host
@@ -215,16 +219,6 @@ class HostFilterSet(filters.FilterSet):
             "zone_id__name": STRING_OPERATORS,
             **CREATED_UPDATED,
         }
-
-    def filter_queryset(self, queryset):
-        queryset = super().filter_queryset(queryset)
-        for key, value in self.form.cleaned_data.items():
-            if value in (None, "", [], ()) or key == "ip_range":
-                continue
-            field = Host._meta.get_field(self.filters[key].field_name.split("__", 1)[0])
-            if field.one_to_many or field.many_to_many:
-                return queryset.distinct()
-        return queryset
 
     def filter_ip_range(self, queryset, name, value):
         try:

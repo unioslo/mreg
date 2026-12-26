@@ -175,3 +175,11 @@ class HostFilteringTestCase(MregAPITestCase):
                 self.assertEqual(last.data["results"][0]["id"], self.beta.pk)
                 self.assertIsNone(last.data["next"])
         self.assertEqual(self.get_hosts({"txts__txt__contains": "example"}).data["count"], 1)
+
+    def test_only_multivalued_filters_force_distinct(self):
+        from mreg.api.v1.filters import HostFilterSet
+
+        for key in ("contact", "contact__exact", "ipaddresses__ipaddress", "hostgroups__name", "mxs__mx"):
+            self.assertTrue(HostFilterSet.base_filters[key].distinct, key)
+        for key in ("name", "zone__name", "ip_range", "comment"):
+            self.assertFalse(HostFilterSet.base_filters[key].distinct, key)
