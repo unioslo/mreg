@@ -10,10 +10,8 @@ from mreg.utils import idna_encode, qualify
 
 class ZoneFile:
     def __init__(self, zone, excludePrivateAddresses):
-        if zone.name.endswith('.in-addr.arpa'):
-            self.zonetype = IPv4ReverseFile(zone)
-        elif zone.name.endswith('.ip6.arpa'):
-            self.zonetype = IPv6ReverseFile(zone)
+        if zone.name.endswith((".in-addr.arpa", ".ip6.arpa")):
+            self.zonetype = ReverseFile(zone)
         else:
             self.zonetype = ForwardFile(zone)
         self.zonetype.excludePrivateAddresses = excludePrivateAddresses
@@ -321,7 +319,7 @@ class ForwardFile(Common):
         return data
 
 
-class IPv4ReverseFile(Common):
+class ReverseFile(Common):
 
     def generate(self):
         zone = self.zone
@@ -331,36 +329,14 @@ class IPv4ReverseFile(Common):
             data += ns.zf_string(zone.name)
         data += self.get_delegations()
         data += self.get_subreversezones()
-        _prev_net = 'z'
+        previous_origin = None
         for ip, ttl, hostname in zone.get_ipaddresses():
-            rev = ip.reverse_pointer
-            # Add $ORIGIN between every new /24 found
-            if not rev.endswith(_prev_net):
-                _prev_net = rev[rev.find('.'):]
-                data += "$ORIGIN {}.\n".format(_prev_net[1::])
-            ptrip = rev[:rev.find('.')]
-            data += "{} {}\tPTR\t{}.\n".format(ptrip, ttl, idna_encode(hostname))
-        return data
-
-
-class IPv6ReverseFile(Common):
-
-    def generate(self):
-        zone = self.zone
-        data = zone.zf_string
-        data += ';\n; Name servers\n;\n'
-        for ns in zone.nameservers.all():
-            data += ns.zf_string(zone.name)
-        data += self.get_delegations()
-        data += self.get_subreversezones()
-        _prev_net = 'z'
-        for ip, ttl, hostname in zone.get_ipaddresses():
-            rev = ip.reverse_pointer
-            # Add $ORIGIN between every new /64 found
-            if not rev.endswith(_prev_net):
-                _prev_net = rev[32:]
-                data += "$ORIGIN {}.\n".format(_prev_net)
-            data += "{} {}\tPTR\t{}.\n".format(rev[:31], ttl, idna_encode(hostname))
+            # Group IPv4 by /24 and IPv6 by /64.
+            *owner, origin = ip.reverse_pointer.split(".", 1 if ip.version == 4 else 16)
+            if origin != previous_origin:
+                data += f"$ORIGIN {origin}.\n"
+                previous_origin = origin
+            data += f"{'.'.join(owner)} {ttl}\tPTR\t{idna_encode(hostname)}.\n"
         return data
 
 
