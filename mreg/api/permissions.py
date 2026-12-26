@@ -6,7 +6,6 @@ from rest_framework import exceptions
 from rest_framework.permissions import IsAuthenticated as DRFIsAuthenticated, SAFE_METHODS
 from rest_framework.request import Request
 
-from mreg.api.v1.serializers import HostSerializer
 from mreg.models.host import HostGroup
 from mreg.models.network import NetGroupRegexPermission, Network
 
@@ -197,8 +196,7 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
 
     @staticmethod
     def has_perm(user, hostname, ips, require_ip=True):
-        return bool(NetGroupRegexPermission.find_perm(user.group_list,
-                                                      hostname, ips, require_ip))
+        return NetGroupRegexPermission.find_perm(user.group_list, hostname, ips, require_ip).exists()
 
     def has_obj_perm(self, user, obj):
         return self.has_perm(user, *self._get_hostname_and_ips(obj))
@@ -300,12 +298,9 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
             return self.has_obj_perm(user, obj.host)
         raise exceptions.PermissionDenied(f"Unhandled view: {view}")
 
-    def _get_hostname_and_ips(self, hostobject):
-        ips = []
-        host = HostSerializer(hostobject)
-        for i in host.data['ipaddresses']:
-            ips.append(i['ipaddress'])
-        return host.data['name'], ips
+    @staticmethod
+    def _get_hostname_and_ips(host):
+        return host.name, [address.ipaddress for address in host.ipaddresses.all()]
 
 
 class HostGroupPermission(IsAuthenticated):

@@ -66,6 +66,16 @@ class HostBasePermissions(MregAPITestCase):
 
 class Hosts(HostBasePermissions):
 
+    def test_prefetched_identity_needs_no_additional_queries(self):
+        from mreg.api.permissions import IsGrantedNetGroupRegexPermission
+
+        host = Host.objects.create(name="host.example.org")
+        Ipaddress.objects.create(host=host, ipaddress="10.0.0.9")
+        host = Host.objects.prefetch_related("ipaddresses").get(pk=host.pk)
+        with self.assertNumQueries(0):
+            identity = IsGrantedNetGroupRegexPermission._get_hostname_and_ips(host)
+        self.assertEqual(identity, ("host.example.org", ["10.0.0.9"]))
+
     def test_can_create_change_and_delete_host(self):
         data = {'name': 'host1.example.org', 'ipaddress': '10.0.0.1'}
         self.assert_post('/hosts/', data)
