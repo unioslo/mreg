@@ -30,6 +30,7 @@ class HostContact(BaseModel):
     class Meta:
         db_table = "host_contact"
         verbose_name = "host contact"
+        ordering = ("pk",)
         
     def __str__(self):
         return self.email

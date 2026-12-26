@@ -103,6 +103,7 @@ class ModelHostContactTestCase(TestCase):
             result = host.add_contacts([*emails, emails[0]])
         self.assertLessEqual(len(large), len(small))
         self.assertEqual(result["added"], emails)
+        self.assertEqual(host.get_contact_emails(), ["first@example.org", *emails])
         self.assertEqual(result["already_exists"], [emails[0]])
         host.contacts.clear()
         self.assertTrue(HostContact.objects.filter(pk=orphan.pk).exists())
