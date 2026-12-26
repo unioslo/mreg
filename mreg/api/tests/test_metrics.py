@@ -332,3 +332,36 @@ class MetricsTestCase(APITestCase):
             any('operation="bind"' in k and 'exception="LDAPError"' in k for k in failures.keys()),
             f"Expected LDAPError bind failure metric: {failures}",
         )
+
+    def test_worker_restart(self):
+        import os
+        import subprocess
+        import sys
+        from types import SimpleNamespace
+        from mregsite import gunicorn
+
+        master = SimpleNamespace()
+        with patch.dict(os.environ):
+            gunicorn.on_starting(master)
+            try:
+                def record():
+                    return int(subprocess.check_output([sys.executable, "-c", """
+import os
+from prometheus_client import Counter, Gauge
+Counter("sample_requests", "requests").inc()
+Gauge("sample_live", "live", multiprocess_mode="livesum").inc()
+print(os.getpid())
+"""]))
+
+                pid = record()
+                record()
+                response = self.client.get("/api/meta/metrics")
+                self.assertContains(response, "sample_live 2.0")
+                gunicorn.child_exit(master, SimpleNamespace(pid=pid))
+                record()
+                response = self.client.get("/api/meta/metrics")
+                self.assertContains(response, "sample_live 2.0")
+                self.assertContains(response, "sample_requests_total 3.0")
+            finally:
+                gunicorn.on_exit(master)
+            self.assertFalse(os.path.exists(master.metrics_dir.name))

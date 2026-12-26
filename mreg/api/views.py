@@ -1,3 +1,4 @@
+import os
 import platform
 import time
 from time import monotonic
@@ -21,7 +22,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.http import HttpResponse
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Histogram, generate_latest, multiprocess
 
 from mreg.directory import ldap_connection_options
 from mreg.__about__ import __version__ as mreg_version
@@ -360,4 +361,10 @@ class MetricsView(APIView):
         responses={(status.HTTP_200_OK, "text/plain"): PROMETHEUS_METRICS_TEXT_SCHEMA},
     )
     def get(self, request: Request):
-        return HttpResponse(generate_latest(), content_type=CONTENT_TYPE_LATEST)
+        if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+            registry = CollectorRegistry()
+            multiprocess.MultiProcessCollector(registry)
+            payload = generate_latest(registry)
+        else:
+            payload = generate_latest()
+        return HttpResponse(payload, content_type=CONTENT_TYPE_LATEST)
