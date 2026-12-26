@@ -22,7 +22,7 @@ This migration adds support for multiple contact email addresses per host, repla
 - Removed deprecated `contact` field
 - Added helper methods:
   - `_add_contact(email: str)`: Add a single contact email to the host (internal use, may throw ValidationError from the database layer)
-  - `add_contacts(emails: list[str])`: Add multiple contact emails to the host, returning a tuple of (added_emails, already_existing_emails, invalid_emails).
+  - `add_contacts(emails: list[str])`: Add multiple contact emails to the host, returning lists keyed by `added`, `already_exists` and `invalid`.
   - `remove_contact(email: str)`: Remove contact email from the host
   - `get_contact_emails()`: Get list of all contact emails
 
@@ -55,8 +55,9 @@ This single migration performs all the necessary changes:
 
 **Creating a host with multiple contacts:**
 
+`POST /api/v1/hosts/`
+
 ```json
-POST /api/v1/hosts/
 {
   "name": "server.example.com",
   "contacts": ["admin1@example.com", "admin2@example.com"]
@@ -89,8 +90,9 @@ POST /api/v1/hosts/
 
 **Updating contacts (replaces all contacts):**
 
+`PATCH /api/v1/hosts/server.example.com`
+
 ```json
-PATCH /api/v1/hosts/server.example.com/
 {
   "contacts": ["newadmin@example.com"]
 }
@@ -98,8 +100,9 @@ PATCH /api/v1/hosts/server.example.com/
 
 **Clearing all contacts:**
 
+`PATCH /api/v1/hosts/server.example.com`
+
 ```json
-PATCH /api/v1/hosts/server.example.com/
 {
   "contacts": []
 }
@@ -107,8 +110,9 @@ PATCH /api/v1/hosts/server.example.com/
 
 **Using deprecated contact field (backward compatibility):**
 
+`PATCH /api/v1/hosts/server.example.com`
+
 ```json
-PATCH /api/v1/hosts/server.example.com/
 {
   "contact": "admin@example.com"
 }
@@ -116,8 +120,9 @@ PATCH /api/v1/hosts/server.example.com/
 
 **Or with multiple contacts (space-separated):**
 
+`PATCH /api/v1/hosts/server.example.com`
+
 ```json
-PATCH /api/v1/hosts/server.example.com/
 {
   "contact": "admin1@example.com admin2@example.com"
 }
@@ -193,7 +198,11 @@ The API maintains full backward compatibility for old clients:
 - **Not providing contact fields**: Leaves existing contacts unchanged
 - **Empty list `[]`**: Clears all contacts
 
-**Important**: Standard PATCH operations replace the entire contact list, which can lead to race conditions when multiple clients attempt to add/remove contacts simultaneously, as they all read the existing list first. To address this, atomic contact operation endpoints are provided below.
+A PATCH that omits both fields preserves contacts. Sending a replacement
+list after reading a host can overwrite a concurrent edit. Use the contact
+endpoints below to add or remove individual addresses. For selective DELETE,
+send a JSON body with `emails` and check that your client forwards DELETE
+bodies. An omitted body or empty object removes every contact.
 
 ### 6. Atomic Contact Operations
 
@@ -314,7 +323,7 @@ Response (200 OK):
 - Atomically removes contacts without reading the full list first
 - Concurrent removals from a host are serialized
 - Returns clear feedback about which emails were removed vs didn't exist
-- Convenient clear-all operation when no emails parameter is provided
+- An empty request clears all contacts. An explicit `{"emails": []}` removes none.
 
 #### When to Use Atomic Operations
 
@@ -325,7 +334,7 @@ Use the atomic endpoints (`/hosts/{hostname}/contacts/`) when:
 - You want to remove specific contacts without affecting others
 - You need to avoid race conditions
 
-Use standard PATCH (`/hosts/{hostname}/`) when:
+Use standard PATCH (`/hosts/{hostname}`) when:
 
 - You want to replace the entire contact list
 - You're making multiple changes to the host and want a single transaction

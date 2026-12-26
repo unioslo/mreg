@@ -93,16 +93,16 @@ Note: Administrators may set `MREG_CREATING_COMMUNITY_REQUIRES_POLICY_WITH_ATTRI
 **`POST /api/v1/networkpolicies/`**  
 
 - **List (GET)**: Returns all existing policies.
-- **Create (POST)**: Creates a new policy with a name and optional attributes (specified by already-created `NetworkPolicyAttribute` IDs).
+- **Create (POST)**: Creates a new policy with a name and optional attributes (specified by existing `NetworkPolicyAttribute` names).
 
 **Example (POST Request)**:
 
 ```json
 {
-  "name": "SecurePolicy", // This will be turned into "securepolicy" internally
+  "name": "SecurePolicy",
   "attributes": [
     {
-      "name": "foo",   // Name of an existing NetworkPolicyAttribute
+      "name": "foo",
       "value": true
     }
   ]
@@ -113,9 +113,9 @@ Note: Administrators may set `MREG_CREATING_COMMUNITY_REQUIRES_POLICY_WITH_ATTRI
 
 #### Retrieve / Update / Delete
 
-**`GET /api/v1/networkpolicies/<pk>/`**
-**`PATCH /api/v1/networkpolicies/<pk>/`**
-**`DELETE /api/v1/networkpolicies/<pk>/`**
+**`GET /api/v1/networkpolicies/<pk>`**
+**`PATCH /api/v1/networkpolicies/<pk>`**
+**`DELETE /api/v1/networkpolicies/<pk>`**
 
 - **GET:** Retrieve details of a specific policy (including associated attributes and communities).
 - **PATCH (or PUT):** Update the name or attributes.
@@ -135,7 +135,7 @@ Note: Administrators may set `MREG_CREATING_COMMUNITY_REQUIRES_POLICY_WITH_ATTRI
 
 ```json
 {
-  "name": "Isolated",
+  "name": "site_isolated",
   "description": "Marks network isolation if set to true."
 }
 ```
@@ -146,9 +146,9 @@ Note: All names are case-insensitive and will be converted to lowercase internal
 
 #### Retrieve / Update / Delete
 
-**`GET /api/v1/networkpolicyattributes/<pk>/`**
-**`PATCH /api/v1/networkpolicyattributes/<pk>/`**
-**`DELETE /api/v1/networkpolicyattributes/<pk>/`**
+**`GET /api/v1/networkpolicyattributes/<pk>`**
+**`PATCH /api/v1/networkpolicyattributes/<pk>`**
+**`DELETE /api/v1/networkpolicyattributes/<pk>`**
 
 - **GET:** View details about a specific attribute.
 - **PATCH (or PUT):** Update attribute name or description.
@@ -218,7 +218,7 @@ If there is only one IP address on the host that matches the network of the comm
 
 ```json
 {
-  "id": 5  // ID of the existing Host
+  "id": 5
 }
 ```
 
@@ -257,7 +257,7 @@ Creating a Network Policy Attribute
 
 ```json
 {
-  "name": "Isolated",
+  "name": "site_isolated",
   "description": "Marks network isolation if set to true."
 }
 ```
@@ -272,14 +272,14 @@ Creating a Network Policy
 {
   "name": "SecurePolicy",
   "attributes": [
-    { "attribute": 1, "value": true }
+    { "name": "site_isolated", "value": true }
   ]
 }
 ```
 
 Creating a Community under a Network
 
-**`POST /api/v1/networks/1/communities/`**
+**`POST /api/v1/networks/192.0.2.0/24/communities/`**
 
 ```json
 {
@@ -288,9 +288,9 @@ Creating a Community under a Network
 }
 ```
 
-1. Adding a Host to a Community
+Adding a host to a community
 
-**`POST /api/v1/networks/1/communities/2/hosts/`**
+**`POST /api/v1/networks/192.0.2.0/24/communities/2/hosts/`**
 
 ```json
 {
@@ -298,19 +298,19 @@ Creating a Community under a Network
 }
 ```
 
-The system checks if Host `42` has at least one IP addresses belonging to networks configured under Network Policy `1`.
+Host `42` needs an address in `192.0.2.0/24`. Include `ipaddress` to choose between multiple matching addresses.
 
-Response: 201 Created (on success), or 409 Conflict (if the host’s IP doesn’t match).
+A successful request returns 201 Created. An incompatible address returns 406 Not Acceptable.
 
 ## Error Handling
 
-- **400 Bad request**: Invalid request data or failed validation (e.g., IP mismatch when adding a host to a community).
+- **400 Bad request**: Invalid request data or failed validation.
 - **403 Forbidden**: Insufficient permissions for the requested operation.
 - **404 Not Found**: Policy, community, attribute, or host not found in the system.
 
 ## Notes
 
-Fetching a network will now include the policy object in full, as such:
+A network response includes the full policy. The example enables `MREG_MAP_GLOBAL_COMMUNITY_NAMES`. Otherwise `global_name` is null.
 
 **`GET /api/v1/networks/10.0.0.0/24`**
 
@@ -333,9 +333,10 @@ Fetching a network will now include the policy object in full, as such:
         {
           "id":1,
           "name":"test_community",
-          "global_name":"community01", // Only set if MREG_MAP_GLOBAL_COMMUNITY_NAMES is True 
+          "global_name":"community01",
           "description":"community desc", 
-          "policy":1,
+          "network":1,
+          "network_cidr":"10.0.0.0/24",
           "hosts":[
               "hostwithcommunity.example.com"
           ],
@@ -347,7 +348,7 @@ Fetching a network will now include the policy object in full, as such:
     "updated_at":"2025-01-24T12:24:35.683219+01:00",
     "network":"10.0.0.0/24",
     "description":"test_network",
-    "vlan":"None",
+    "vlan":null,
     "dns_delegated":false,
     "category":"",
     "location":"",
@@ -364,4 +365,4 @@ The Network Policies API enables administrators to:
 - Create Policies referencing those attributes and associating them with boolean values.
 - Assign policies to networks.
 - Subdivide a network into Communities, grouping hosts for more granular network management.
-- Assign Hosts to Communities under the correct network, provided the host has an IP addresses for the network.
+- Assign Hosts to Communities under the correct network, provided the host has an address in the network.
