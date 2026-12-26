@@ -72,7 +72,7 @@ class CommunitySerializer(serializers.ModelSerializer):
         if index is None:
             raise ValueError({"error": f"Community {obj} not found in network {obj.network}"})
 
-        max_comm = getattr(settings, "MREG_MAX_COMMUNITES_PER_NETWORK", None)
+        max_comm = network.get_max_communities()
         if max_comm is not None:
             pad_width = len(str(max_comm))
             if index > max_comm:
