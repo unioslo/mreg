@@ -3,7 +3,8 @@ from rest_framework.exceptions import MethodNotAllowed, ValidationError
 from mreg.api.errors import Conflict
 from mreg.api.responses import created_response
 from mreg.api.v1.views import (
-    MregListCreateAPIView,
+    MregPermissionsListCreateAPIView,
+    MregPermissionsUpdateDestroy,
     MregRetrieveUpdateDestroyAPIView,
 )
 from mreg.api.permissions import IsGrantedNetGroupRegexPermission
@@ -13,7 +14,7 @@ from . import serializers
 from .filters import BACnetIDFilterSet
 
 
-class BACnetIDList(MregListCreateAPIView):
+class BACnetIDList(MregPermissionsListCreateAPIView):
     queryset = BACnetID.objects.order_by("id")
     serializer_class = serializers.BACnetIDSerializer
     permission_classes = (IsGrantedNetGroupRegexPermission,)
@@ -62,7 +63,7 @@ class BACnetIDList(MregListCreateAPIView):
             )
 
 
-class BACnetIDDetail(MregRetrieveUpdateDestroyAPIView):
+class BACnetIDDetail(MregPermissionsUpdateDestroy, MregRetrieveUpdateDestroyAPIView):
     queryset = BACnetID.objects.all()
     serializer_class = serializers.BACnetIDSerializer
     permission_classes = (IsGrantedNetGroupRegexPermission,)

@@ -552,7 +552,9 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
 
     def get_host(self, name):
         """Get the host object by name."""
-        return get_object_or_404(Host, name=name)
+        host = get_object_or_404(Host, name=name)
+        self.check_object_permissions(self.request, host)
+        return host
 
     @extend_schema(
         parameters=[OpenApiParameter("name", OpenApiTypes.STR, OpenApiParameter.PATH)],

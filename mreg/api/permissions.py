@@ -201,6 +201,14 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
     def has_obj_perm(self, user, obj):
         return self.has_perm(user, *self._get_hostname_and_ips(obj))
 
+    def has_object_permission(self, request, view, obj):
+        from mreg.models.host import Host
+
+        if request.method in SAFE_METHODS or not isinstance(obj, Host):
+            return True
+        user = User.from_request(request)
+        return user.is_mreg_superuser_or_admin or self.has_obj_perm(user, obj)
+
     def has_create_permission(self, request, view, validated_serializer):
         import mreg.api.v1.views
         user = User.from_request(request)
@@ -254,6 +262,12 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
         if isinstance(view, mreg.api.v1.views.HostDetail):
             pass
         elif hasattr(obj, 'host'):
+            if isinstance(view, (mreg.api.v1.views.IpaddressDetail, mreg.api.v1.views.PtrOverrideDetail)):
+                if not user.is_mreg_admin and not self.has_perm(user, obj.host.name, [obj.ipaddress]):
+                    return False
+            if isinstance(view, mreg.api.v1.views.CnameDetail):
+                if not user.is_mreg_admin and not self.has_perm(user, obj.name, (), require_ip=False):
+                    return False
             obj = obj.host
         else:
             raise exceptions.PermissionDenied(f"Unhandled view: {view}")
@@ -290,6 +304,16 @@ class IsGrantedNetGroupRegexPermission(IsAuthenticated):
                     return False
             return self.has_perm(user, hostname, ips)
         elif hasattr(obj, 'host'):
+            if isinstance(view, (mreg.api.v1.views.IpaddressDetail, mreg.api.v1.views.PtrOverrideDetail)):
+                if not self.has_perm(user, obj.host.name, [obj.ipaddress]):
+                    return False
+                target = data.get("host", obj.host)
+                if not self.has_perm(user, target.name, [data.get("ipaddress", obj.ipaddress)]):
+                    return False
+            if isinstance(view, mreg.api.v1.views.CnameDetail):
+                for name in {obj.name, data.get("name", obj.name)}:
+                    if not self.has_perm(user, name, (), require_ip=False):
+                        return False
             # If changing host object, make sure the user has permission the
             # new one.
             if 'host' in data and data['host'] != obj.host:

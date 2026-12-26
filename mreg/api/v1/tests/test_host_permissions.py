@@ -66,6 +66,33 @@ class HostBasePermissions(MregAPITestCase):
 
 class Hosts(HostBasePermissions):
 
+    def test_related_writes_require_the_affected_host(self):
+        from mreg.models.host import BACnetID
+
+        host = Host.objects.create(name="host.example.org")
+        Ipaddress.objects.create(host=host, ipaddress="192.0.2.8")
+        host.add_contacts(["owner@example.org"])
+        bacnet = BACnetID.objects.create(id=91, host=host)
+        url = f"/api/v1/hosts/{host.name}/contacts/"
+        self.assertEqual(self.client.post(url, {"emails": ["other@example.org"]}, format="json").status_code, 403)
+        self.assertEqual(self.client.delete(url).status_code, 403)
+        self.assertEqual(host.get_contact_emails(), ["owner@example.org"])
+        self.assert_delete_and_403(f"/bacnet/ids/{bacnet.id}")
+        self.assertTrue(BACnetID.objects.filter(pk=bacnet.pk).exists())
+        other = Host.objects.create(name="host2.example.org")
+        self.assert_post_and_403("/bacnet/ids/", {"id": 92, "host": other.pk})
+        Ipaddress.objects.create(host=other, ipaddress="10.0.0.8")
+        url = f"/api/v1/hosts/{other.name}/contacts/"
+        self.assertEqual(self.client.post(url, {"emails": ["other@example.org"]}, format="json").status_code, 200)
+
+    def test_address_moves_require_destination_permission(self):
+        host = Host.objects.create(name="host.example.org")
+        ip = Ipaddress.objects.create(host=host, ipaddress="10.0.0.8")
+        ptr = PtrOverride.objects.create(host=host, ipaddress="10.0.0.9")
+        for path in (f"/ipaddresses/{ip.pk}", f"/ptroverrides/{ptr.pk}"):
+            self.assert_patch_and_403(path, {"ipaddress": "192.0.2.2"})
+
+
     def test_prefetched_identity_needs_no_additional_queries(self):
         from mreg.api.permissions import IsGrantedNetGroupRegexPermission
 
