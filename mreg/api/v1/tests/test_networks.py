@@ -556,6 +556,13 @@ class NetworkExcludedRanges(MregAPITestCase):
         self.range6_1 = _test(self.network6, '2001:db8::10', '2001:db8::200')
         self.range6_2 = _test(self.network6, '2001:db8::201', '2001:db8::201')
 
+    def test_exclusion_respects_parent(self):
+        path = f"/api/v1/networks/{self.network4}/excluded_ranges/"
+        data = {"start_ip": "10.0.0.12", "end_ip": "10.0.0.14"}
+        self.assert_post_and_400(path, dict(data, network=self.network6.pk))
+        response = self.assert_post(path, data)
+        self.assertEqual(response.data["network"], self.network4.pk)
+
     def test_create_invalid_entries(self):
         def _test(network, start_ip, end_ip):
             data = {'network': network.pk, 'start_ip': start_ip, 'end_ip': end_ip}

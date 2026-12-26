@@ -28,3 +28,16 @@ class NameserversTestCase(MregAPITestCase):
             self.assertEqual(set(self.client.options(url)["Allow"].split(", ")), {"GET", "PATCH", "OPTIONS", "HEAD"})
             self.assertEqual(self.client.delete(url).status_code, 405)
             self.assertEqual(self.client.put(url, {}, format="json").status_code, 405)
+
+    def test_delegations_are_scoped_to_the_parent(self):
+        from mreg.models.zone import ForwardZone, ForwardZoneDelegation
+
+        defaults = {"email": "hostmaster@example.org", "primary_ns": "ns.example.org"}
+        parent = ForwardZone.objects.create(name="example.org", **defaults)
+        other = ForwardZone.objects.create(name="example.net", **defaults)
+        child = ForwardZoneDelegation.objects.create(name="sub.example.org", zone=parent)
+        url = f"/api/v1/zones/forward/{other.name}/delegations/{child.name}"
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.patch(url, {"comment": "test"}, format="json").status_code, 404)
+        child.refresh_from_db()
+        self.assertEqual(child.comment, "")
