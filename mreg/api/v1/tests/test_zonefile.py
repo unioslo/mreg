@@ -237,3 +237,24 @@ class APIZonefileTestCase(MregAPITestCase):
         host = Host.objects.get(name="host1.example.org")
         Sshfp.objects.create(host=host, ttl=600, algorithm=1, hash_type=1, fingerprint="ab" * 20)
         self.assertIn("600 IN SSHFP", self._get_zone(self.forward))
+
+    def test_reverse_origins_and_owner_labels(self):
+        from ipaddress import ip_address
+        from unittest.mock import Mock
+        from mreg.api.v1.zonefile import ReverseFile
+
+        zone = Mock(zf_string="")
+        zone.nameservers.all.return_value = []
+        zone.get_ipaddresses.return_value = [
+            (ip_address("192.0.2.1"), "  300", "a.example.org"),
+            (ip_address("192.0.2.2"), "  600", "b.example.org"),
+            (ip_address("2001:db8::1"), "  300", "v6.example.org"),
+        ]
+        renderer = ReverseFile(zone)
+        renderer.get_delegations = renderer.get_subreversezones = lambda: ""
+        self.assertEqual(renderer.generate(), (
+            ";\n; Name servers\n;\n$ORIGIN 2.0.192.in-addr.arpa.\n"
+            "1   300\tPTR\ta.example.org.\n2   600\tPTR\tb.example.org.\n"
+            "$ORIGIN 0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa.\n"
+            "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0   300\tPTR\tv6.example.org.\n"
+        ))
