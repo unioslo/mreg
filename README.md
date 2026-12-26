@@ -34,11 +34,13 @@ You can also build locally, from the source:
 docker build -t mreg .
 ```
 
-It is expected that you mount a custom "mregsite" directory on /app/mregsite:
+Set `MREG_SECRET_KEY` and `MREG_SUPERUSER_GROUP` before startup. See the
+[deployment settings](docs/env.md#deployment-settings) for key rotation,
+role mappings and HTTPS. A local settings file can also supply these values.
 
 ```bash
 docker run \
-  --mount type=bind,source=$HOME/customsettings,destination=/app/mregsite,readonly \
+  --mount type=bind,source=$HOME/customsettings/local_settings.py,destination=/app/mregsite/local_settings.py,readonly \
   ghcr.io/unioslo/mreg:latest
 ```
 
@@ -48,6 +50,7 @@ It is also possible to not mount a settings directory, and to supply database lo
 
 ```bash
 docker run --network host \
+  -e MREG_SECRET_KEY -e MREG_SUPERUSER_GROUP \
   -e MREG_DB_HOST=my_postgres_host -e MREG_DB_NAME=mreg -e MREG_DB_USER=mreg -e MREG_DB_PASSWORD=mreg \
   ghcr.io/unioslo/mreg:latest
 ```
@@ -84,7 +87,12 @@ Optionally, you can also activate the created virtual environment. However, we w
 Activating the venv allows you to run the commands with `python` instead of `uv run`.
 </details>
 
-Perform database migrations:
+Configure a private development key and a local group, then migrate the database.
+
+```bash
+export MREG_SECRET_KEY="$(openssl rand -hex 48)"
+export MREG_SUPERUSER_GROUP=default-super-group
+```
 
 ```bash
 uv run manage.py migrate
@@ -248,6 +256,7 @@ cp .env.example .env
 ```bash
 # Using environment variables with Docker
 docker run --network host \
+  -e MREG_SECRET_KEY -e MREG_SUPERUSER_GROUP \
   -e MREG_DB_HOST=my_postgres_host \
   -e MREG_DB_NAME=mreg \
   -e MREG_DB_USER=mreg \

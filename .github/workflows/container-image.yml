@@ -61,6 +61,7 @@ jobs:
     - name: Run tests
       run: |
         docker run --rm -t --network host --entrypoint /app/entrypoint-test.sh \
+        -e MREG_TEST_SETTINGS=true -e MREG_SECRET_KEY="$(openssl rand -hex 48)" \
         -e MREG_DB_HOST=localhost -e MREG_DB_PASSWORD=mreg -e MREG_DB_USER=mreg \
         mreg
 
@@ -95,7 +96,15 @@ jobs:
         git -c advice.detachedHead=false checkout $C
         cp --no-clobber /tmp/ci/* ci/
     - name: Run the tests
-      run: mreg-cli/ci/run_testsuite_and_record_V2.sh
+      run: |
+        cat > mreg-cli/ci/docker-compose.override.yml <<EOF
+        services:
+          mreg:
+            environment:
+              MREG_TEST_SETTINGS: "true"
+              MREG_SECRET_KEY: "$(openssl rand -hex 48)"
+        EOF
+        mreg-cli/ci/run_testsuite_and_record_V2.sh
     - name: Comment on the commit that the tests worked
       run: |
         C=$(cd mreg-cli && git rev-parse HEAD)
@@ -134,6 +143,7 @@ jobs:
     - name: Start mreg
       run: |
         docker run --rm -t --network host --detach --name mreg \
+        -e MREG_TEST_SETTINGS=true -e MREG_SECRET_KEY="$(openssl rand -hex 48)" \
         -e MREG_DB_HOST=localhost -e MREG_DB_PASSWORD=mreg -e MREG_DB_USER=mreg \
         mreg
     - name: Wait for mreg to create the database schema and start up

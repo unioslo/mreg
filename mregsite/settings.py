@@ -12,11 +12,13 @@ https://docs.djangoproject.com/en/2.0/ref/settings/
 
 import logging.config
 import os
+import secrets
 from pathlib import Path
 import sys
 from typing import Literal
 
 import structlog
+from django.core.exceptions import ImproperlyConfigured
 
 import mreg.log_processors
 import mreg.__about__
@@ -29,11 +31,14 @@ TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/2.0/howto/deployment/checklist/
-
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = ")e#67040xjxar=zl^y#@#b*zilv2dxtraj582$^(e6!wf++_n#"
+# Only disposable test processes get an ephemeral signing key and test groups.
+TEST_SETTINGS = TESTING or "pytest" in sys.modules or envvar("MREG_TEST_SETTINGS", False)
+SECRET_KEY = envvar("MREG_SECRET_KEY", secrets.token_urlsafe(64) if TEST_SETTINGS else "")
+SECURE_SSL_REDIRECT = envvar("MREG_SECURE_SSL_REDIRECT", False)
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = envvar("MREG_SECURE_COOKIES", SECURE_SSL_REDIRECT)
+SECURE_HSTS_SECONDS = envvar("MREG_SECURE_HSTS_SECONDS", 0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = envvar("MREG_SECURE_HSTS_INCLUDE_SUBDOMAINS", False)
+SECURE_HSTS_PRELOAD = envvar("MREG_SECURE_HSTS_PRELOAD", False)
 
 LOG_LEVEL = envvar("MREG_LOG_LEVEL", "CRITICAL").upper()
 
@@ -117,11 +122,11 @@ if os.path.exists(LOG_FILE_NAME) and not os.access(LOG_FILE_NAME, os.W_OK): # pr
     sys.exit(1)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True if "CI" in os.environ else False
+DEBUG = envvar("MREG_DEBUG", False)
 
 # The IP addresses that can access this instance.  Ignored if DEBUG
 # is True.
-ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
+ALLOWED_HOSTS = envvar("MREG_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
 
 AUTH_USER_MODEL = "mreg.User"
 
@@ -431,11 +436,33 @@ SILKY_MAX_REQUEST_BODY_SIZE = 0
 SILKY_MAX_RESPONSE_BODY_SIZE = 0
 SILKY_META = envvar("MREG_SILKY_META", False) # disable meta-profiling by default
 
+ROLE_DEFAULTS = {
+    "SUPERUSER_GROUP": "default-super-group",
+    "ADMINUSER_GROUP": "default-admin-group",
+    "GROUPADMINUSER_GROUP": "default-groupadmin-group",
+    "NETWORK_ADMIN_GROUP": "default-networkadmin-group",
+    "HOSTPOLICYADMIN_GROUP": "default-hostpolicyadmin-group",
+    "DNS_WILDCARD_GROUP": "default-dns-wildcard-group",
+    "DNS_UNDERSCORE_GROUP": "default-dns-underscore-group",
+}
+for role, test_name in ROLE_DEFAULTS.items():
+    globals()[role] = envvar(f"MREG_{role}", test_name if TEST_SETTINGS else "") or []
+
 # Import local settings that may override those in this file.
 try:
     from .local_settings import *  # noqa: F401,F403
-except ImportError:
-    pass
+except ModuleNotFoundError as exc:
+    if exc.name != "mregsite.local_settings":
+        raise
+
+if not SECRET_KEY.strip():
+    raise ImproperlyConfigured("Set MREG_SECRET_KEY to a private deployment-specific value.")
+for role in ROLE_DEFAULTS:
+    mapping = globals()[role]
+    names = [mapping] if isinstance(mapping, str) else mapping
+    if (not isinstance(names, (list, tuple)) or (role == "SUPERUSER_GROUP" and not names)
+            or any(not isinstance(name, str) or not name.strip() for name in names)):
+        raise ImproperlyConfigured(f"Set MREG_{role} to a valid group name.")
 
 # Apply after local_settings overrides. Keep local-token authentication first for
 # compatibility; it selects the appropriate challenge for bearer requests too.
@@ -444,16 +471,6 @@ if MREG_OIDC_ENABLED:
         *REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"],
         "mreg.authentication.KeycloakBearerAuthentication",
     )
-
-if TESTING or "CI" in os.environ:
-    SUPERUSER_GROUP = "default-super-group"
-    ADMINUSER_GROUP = "default-admin-group"
-    GROUPADMINUSER_GROUP = "default-groupadmin-group"
-    NETWORK_ADMIN_GROUP = "default-networkadmin-group"
-    HOSTPOLICYADMIN_GROUP = "default-hostpolicyadmin-group"
-    DNS_WILDCARD_GROUP = "default-dns-wildcard-group"
-    DNS_UNDERSCORE_GROUP = "default-dns-underscore-group"
-
 
 def get_pool_settings() -> dict[str, int] | Literal[False]:
     """Get the connection pool settings for psycopg3, or False if pooling is disabled."""

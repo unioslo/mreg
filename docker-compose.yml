@@ -32,6 +32,8 @@ services:
     ports:
       - 8000:8000
     environment:
+      - MREG_SECRET_KEY=${MREG_SECRET_KEY:?Set a private MREG_SECRET_KEY}
+      - MREG_SUPERUSER_GROUP=default-super-group
       - MREG_DB_HOST=postgres
       - MREG_DB_NAME=mreg
       - MREG_DB_USER=mreg
