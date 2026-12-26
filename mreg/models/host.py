@@ -361,6 +361,9 @@ class Ipaddress(BaseModel):
 
     class Meta:
         db_table = "ipaddress"
+        indexes = [
+            models.Index(fields=["ipaddress"], include=["host"], name="ipaddress_ip_host_idx"),
+        ]
         unique_together = (("host", "ipaddress"),)
         verbose_name = "IP address"
         verbose_name_plural = "IP addresses"
