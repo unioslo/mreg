@@ -8,7 +8,8 @@ GLOBAL_PREFIX_REGEX = r'^[A-Za-z0-9-_]+$'
 MAX_GLOBAL_PREFIX_LENGTH = 60
 
 class MregAppConfig(AppConfig):
-    name = 'mreg'
+    name = "mreg"
+    verbose_name = "MREG"
 
     def ready(self) -> None:
         import mreg.signals # noqa

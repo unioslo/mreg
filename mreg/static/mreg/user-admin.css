@@ -1,0 +1,29 @@
+/* The navigation and filters can leave much less space than the viewport. */
+#changelist .results {
+    container-type: inline-size;
+}
+#result_list :is(.field-username, .field-email, .field-token_expiry, .field-token_last_used) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+#result_list :is(.column-token_status, .column-token_expiry, .column-token_last_used) {
+    white-space: normal;
+}
+@container (max-width: 850px) {
+    #result_list :is(.column-first_name, .field-first_name, .column-last_name, .field-last_name) {
+        display: none;
+    }
+}
+@container (max-width: 680px) {
+    #result_list :is(.column-email, .field-email) {
+        display: none;
+    }
+}
+@container (max-width: 520px) {
+    #result_list :is(.column-is_staff, .field-is_staff, .column-token_last_used, .field-token_last_used) {
+        display: none;
+    }
+    #result_list :is(td, th) {
+        padding-inline: 6px;
+    }
+}
