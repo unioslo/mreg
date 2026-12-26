@@ -216,6 +216,16 @@ class HostFilterSet(filters.FilterSet):
             **CREATED_UPDATED,
         }
 
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        for key, value in self.form.cleaned_data.items():
+            if value in (None, "", [], ()) or key == "ip_range":
+                continue
+            field = Host._meta.get_field(self.filters[key].field_name.split("__", 1)[0])
+            if field.one_to_many or field.many_to_many:
+                return queryset.distinct()
+        return queryset
+
     def filter_ip_range(self, queryset, name, value):
         try:
             network = ip_network(value, strict=False)
