@@ -1254,6 +1254,20 @@ class APIHostsTestCase(MregAPITestCase):
             result = response.json()
             self.assertIn('Invalid email', result['errors'][0]['detail'])
 
+        self.assertNotIn("valid@example.com", self.host_one.get_contact_emails())
+
+    def test_contact_patch_distinguishes_omitted_and_explicit_contacts(self):
+        host = self.host_one
+        host.add_contacts(["keep@example.org"])
+        url = f"/api/v1/hosts/{host.name}"
+        self.assertEqual(self.client.patch(url, {"comment": "kept"}, format="multipart").status_code, 204)
+        self.assertIn("keep@example.org", host.get_contact_emails())
+        data = {"contact": "deprecated@example.org", "contacts": ["new@example.org"]}
+        self.assertEqual(self.client.patch(url, data, format="json").status_code, 204)
+        for invalid in ({"emails": None}, {"email": ["new@example.org"]}):
+            self.assertEqual(self.client.delete(url + "/contacts/", invalid, format="json").status_code, 400)
+        self.assertEqual(host.get_contact_emails(), ["new@example.org"])
+
     def test_hosts_post_400_invalid_ip(self):
         """"Posting a new host with an invalid IP should return 400"""
         post_data = {'name': 'failing.example.org', 'ipaddress': '300.400.500.600',

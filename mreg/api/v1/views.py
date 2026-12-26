@@ -549,7 +549,8 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
 
     def get_host(self, name):
         """Get the host object by name."""
-        host = get_object_or_404(Host, name=name)
+        hosts = Host.objects.all() if self.request.method in ("GET", "HEAD") else Host.objects.select_for_update()
+        host = get_object_or_404(hosts, name=name)
         self.check_object_permissions(self.request, host)
         return host
 
@@ -568,16 +569,15 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
         request=HostContactMutationSerializer,
         responses={status.HTTP_200_OK: HostContactMutationResponseSerializer},
     )
+    @transaction.atomic
     def post(self, request, name):
         """Add one or more contacts to the host."""
         host = self.get_host(name)
-        emails = request.data.get('emails', [])
-        
+        payload = HostContactMutationSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        emails = payload.validated_data.get("emails")
         if not emails:
             raise ValidationError({"emails": "Must provide 'emails' list"})
-
-        if not isinstance(emails, list):
-            raise ValidationError({"emails": "'emails' must be a list"})
 
         result = host.add_contacts(emails)
 
@@ -597,22 +597,17 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
         request=HostContactMutationSerializer,
         responses={status.HTTP_200_OK: HostContactMutationResponseSerializer},
     )
+    @transaction.atomic
     def delete(self, request, name):
         """Remove one or more contacts from the host, or clear all if no emails provided."""
         host = self.get_host(name)
-        emails = request.data.get('emails', None)
-        
-        # If no emails parameter provided, clear all contacts
-        if emails is None:
+        payload = HostContactMutationSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        if not request.data:
             removed_emails = host.get_contact_emails()
             host.contacts.clear()
-            return Response(
-                {"removed": removed_emails},
-                status=status.HTTP_200_OK
-            )
-
-        if not isinstance(emails, list):
-            raise ValidationError({"emails": "'emails' must be a list"})
+            return Response({"removed": removed_emails})
+        emails = payload.validated_data["emails"]
 
         removed = []
         not_found = []
