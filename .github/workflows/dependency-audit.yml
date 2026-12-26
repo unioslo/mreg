@@ -1,0 +1,23 @@
+name: Dependency audit
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - name: Audit the locked runtime
+        run: uv audit --frozen --no-build --no-dev
+      - name: Audit the development and CI dependencies
+        if: "!cancelled()"
+        run: uv audit --frozen --no-build --only-group ci
