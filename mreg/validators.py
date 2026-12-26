@@ -58,8 +58,7 @@ def validate_hostname(name):
             raise ValidationError("Label can not contain double hyphen '{}'".format(label))
         if len(label) > 63:
             raise ValidationError("Label '{}' is {} characters long, maximum is 63".format(label, len(label)))
-        # convert to .isascii in python 3.7
-        if all(ord(char) < 128 for char in label):
+        if label.isascii():
             if "*" in label:
                 if len(label) > 1:
                     raise ValidationError("Wildcard must be standalone")
