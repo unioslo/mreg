@@ -10,13 +10,13 @@ from django_filters import rest_framework as rest_filters
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import filters, generics, status
 from rest_framework.decorators import api_view
-from rest_framework.exceptions import (ErrorDetail, NotFound,
+from rest_framework.exceptions import (NotFound,
                                         ParseError, UnsupportedMediaType, ValidationError)
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from mreg.api.errors import Conflict, ErrorCode
+from mreg.api.errors import Conflict
 from mreg.api.responses import created_response
 from mreg.api.permissions import (
     IsAuthenticatedAndReadOnly,
@@ -59,6 +59,9 @@ from .serializers import (
     DhcpV6HostByV4Serializer,
     HinfoSerializer,
     HistorySerializer,
+    HostAllocationSerializer,
+    HostCreateSerializer,
+    HostWriteSerializer,
     HostContactMutationResponseSerializer,
     HostContactMutationSerializer,
     HostContactSerializer,
@@ -407,12 +410,16 @@ class HostList(HostPermissionsListCreateAPIView):
     def get_queryset(self):
         return _host_prefetcher(super().get_queryset())
 
+    @extend_schema(request=HostCreateSerializer)
     @transaction.atomic
     def post(self, request, *args, **kwargs):
         """Create a host, optionally with an IP address."""
+        allocation = HostAllocationSerializer(data=request.data)
+        allocation.is_valid(raise_exception=True)
+        options = allocation.validated_data
         community = None
-        if "network_community" in request.data:
-            community_id = request.data.pop("network_community")
+        if "network_community" in options:
+            community_id = options["network_community"]
             community = Community.objects.filter(id=community_id).first()
             if not community:
                 raise NotFound(f"Community '{community_id}' not found")
@@ -421,29 +428,13 @@ class HostList(HostPermissionsListCreateAPIView):
             if self.queryset.filter(name=request.data["name"]).exists():
                 raise Conflict(f"Host name '{request.data['name']}' already in use")
 
-        if "ipaddress" in request.data and "network" in request.data:
-            raise ValidationError({
-                "ipaddress": "Field is mutually exclusive with 'network'",
-                "network": "Field is mutually exclusive with 'ipaddress'",
-            })
-
-        if "allocation_method" in request.data and "network" not in request.data:
-            raise ValidationError({
-                "allocation_method": "Field is only allowed together with 'network'",
-                "network": ErrorDetail("This field is required when 'allocation_method' is set", code=ErrorCode.REQUIRED),
-            })
-
-        # request.data is immutable
         hostdata = request.data.copy()
+        for field in allocation.fields:
+            hostdata.pop(field, None)
 
-        # Hostdata *may* be MultiValueDict, which means that pop will return a list, even if get
-        # would return a single value...
-
-        if "network" in hostdata:
-            network_key = hostdata.pop("network")
-            if isinstance(network_key, list):
-                network_key = network_key[0]
-
+        ip = options.get("ipaddress")
+        if "network" in options:
+            network_key = options["network"]
             try:
                 ipaddress.ip_network(network_key)
             except ValueError as error:
@@ -453,17 +444,7 @@ class HostList(HostPermissionsListCreateAPIView):
             if not network:
                 raise NotFound("no such network")
 
-            try:
-                allocation_key = hostdata.pop("allocation_method", IPAllocationMethod.FIRST.value)
-                if isinstance(allocation_key, list):
-                    allocation_key = allocation_key[0]
-                request_ip_allocator = IPAllocationMethod(allocation_key.lower())
-            except ValueError:
-                options = [method.value for method in IPAllocationMethod]
-                raise ValidationError({
-                    "allocation_method": f"allocation_method must be one of {', '.join(options)}",
-                })
-
+            request_ip_allocator = options.get("allocation_method", IPAllocationMethod.FIRST)
             if request_ip_allocator == IPAllocationMethod.RANDOM:
                 ip = network.get_random_unused()
             else:
@@ -472,50 +453,24 @@ class HostList(HostPermissionsListCreateAPIView):
             if not ip:
                 raise Conflict(f"no available IP in network {network_key}")
 
-            hostdata["ipaddress"] = ip
+        if community and not ip:
+            raise ValidationError({"network_community": "Unable to assign community to host as it has no IP address"})
 
-        if "ipaddress" in hostdata:
-            ipkey = hostdata.pop("ipaddress")
-            if isinstance(ipkey, list):
-                ipkey = ipkey[0]
-
-            host = Host()
-            hostserializer = HostSerializer(host, data=hostdata)
-
-            if hostserializer.is_valid(raise_exception=True):
-                with transaction.atomic():
-                    # XXX: must fix. perform_creates failes as it has no ipaddress and the
-                    # the permissions fails for most users. Maybe a nested serializer should fix it?
-                    # self.perform_create(hostserializer)
-                    hostserializer.save()
-                    self.save_log_create(hostserializer)
-                    ipserializer = IpaddressSerializer(Ipaddress(), data={"host": host.pk, "ipaddress": ipkey})
-                    ipserializer.is_valid(raise_exception=True)
-                    self.perform_create(ipserializer)
-
-                    if community:
-                        host.add_to_community(community)
-
-                    return created_response(
-                        request,
-                        self.get_serializer(host),
-                        host.name,
-                    )
-        else:
+        hostserializer = HostSerializer(Host(), data=hostdata)
+        hostserializer.is_valid(raise_exception=True)
+        if ip:
+            # Authorization uses the new address. Any denial rolls back the whole operation.
+            host = hostserializer.save()
+            self.save_log_create(hostserializer)
+            address = IpaddressSerializer(Ipaddress(), data={"host": host.pk, "ipaddress": ip})
+            address.is_valid(raise_exception=True)
+            self.perform_create(address)
             if community:
-                raise ValidationError({
-                    "network_community": "Unable to assign community to host as it has no IP address",
-                })
-
-            host = Host()
-            hostserializer = HostSerializer(host, data=hostdata)
-            if hostserializer.is_valid(raise_exception=True):
-                self.perform_create(hostserializer)
-                return created_response(
-                    request,
-                    self.get_serializer(host),
-                    host.name,
-                )
+                host.add_to_community(community)
+        else:
+            self.perform_create(hostserializer)
+            host = hostserializer.instance
+        return created_response(request, self.get_serializer(host), host.name)
 
 
 class HostDetail(HostPermissionsUpdateDestroy, LowerCaseLookupMixin, MregRetrieveUpdateDestroyAPIView):
@@ -534,6 +489,7 @@ class HostDetail(HostPermissionsUpdateDestroy, LowerCaseLookupMixin, MregRetriev
     serializer_class = HostSerializer
     lookup_field = "name"
 
+    @extend_schema(request=HostWriteSerializer)
     def patch(self, request, *args, **kwargs):
         if "name" in request.data:
             if self.get_queryset().filter(name=request.data["name"]).exists():
@@ -550,6 +506,8 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
     POST: Add one or more contacts (expects {"emails": ["email1@example.com", ...]})
     DELETE: Remove one or more contacts (expects {"emails": ["email1@example.com", ...]})
     """
+
+    delete_body = HostContactMutationSerializer
 
     def get_host(self, name):
         """Get the host object by name."""

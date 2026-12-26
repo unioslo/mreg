@@ -18,6 +18,12 @@ class MregAutoSchema(AutoSchema):
                 "description": "Updated. Fetch the resource at the URL in the Location header.",
                 "headers": {"Location": {"schema": {"type": "string"}, "description": "Updated resource URL"}},
             }
+        if self.method == "DELETE" and (body := getattr(self.view, "delete_body", None)):
+            component = self.resolve_serializer(body(), "request")
+            operation["requestBody"] = {
+                "required": False,
+                "content": {"application/json": {"schema": component.ref}},
+            }
         return operation
 
 
