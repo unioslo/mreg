@@ -57,6 +57,7 @@ class HistoryLog:
             model=model,
             action=action,
             data=json_data,
+            data_v1=json.dumps(json_data),
         )
 
         try:
