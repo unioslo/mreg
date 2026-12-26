@@ -1,12 +1,52 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
+from django.template.response import TemplateResponse
+from rest_framework.authtoken.models import TokenProxy
 
 from mreg.models.auth import User
 from mreg.models.base import ExpiringToken
 
-admin.site.register(User, UserAdmin)
+admin.site.site_header = "MREG administration"
+admin.site.site_title = "MREG"
+admin.site.unregister(TokenProxy)
 
 
-@admin.register(ExpiringToken)
-class AuthTokenAdmin(admin.ModelAdmin):
-    list_display = ('key', 'user', 'created', 'last_used')
+def _token(user):
+    return getattr(getattr(user, "auth_token", None), "expiringtoken", None)
+
+
+@admin.register(User)
+class MregUserAdmin(UserAdmin):
+    list_display = (*UserAdmin.list_display, "token_last_used", "token_expiry", "token_status")
+    list_select_related = ("auth_token__expiringtoken",)
+    actions = ("revoke_tokens",)
+
+    @admin.display(description="Last token use", ordering="auth_token__expiringtoken__last_used")
+    def token_last_used(self, user):
+        return getattr(_token(user), "last_used", None)
+
+    @admin.display(description="Token expiry")
+    def token_expiry(self, user):
+        return getattr(_token(user), "expire_at", None)
+
+    @admin.display(description="Token status")
+    def token_status(self, user):
+        token = _token(user)
+        if token is None:
+            return "No token"
+        return "Expired" if token.is_expired else "Active"
+
+    def has_revoke_permission(self, request):
+        return request.user.has_perm("mreg.delete_expiringtoken")
+
+    @admin.action(permissions=["revoke"], description="Revoke local tokens for selected users")
+    def revoke_tokens(self, request, queryset):
+        if request.POST.get("confirm"):
+            _, counts = ExpiringToken.objects.filter(user__in=queryset).delete()
+            self.message_user(request, f"Local tokens revoked: {counts.get(ExpiringToken._meta.label, 0)}")
+            return None
+        return TemplateResponse(request, "admin/revoke_tokens.html", {
+            **self.admin_site.each_context(request),
+            "title": "Revoke local tokens?",
+            "users": queryset,
+        })
