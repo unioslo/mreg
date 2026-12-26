@@ -172,7 +172,7 @@ class ExpiringToken(Token):
 
     @property
     def is_expired(self):
-        return self.last_used < timezone.now() - timedelta(hours=self.expire_time_in_hours())
+        return self.expire_at < timezone.now()
 
     @property
     def created_at(self):
@@ -180,7 +180,7 @@ class ExpiringToken(Token):
 
     @property
     def expire_at(self):
-        return self.created + timedelta(hours=self.expire_time_in_hours())
+        return self.last_used + timedelta(hours=self.expire_time_in_hours())
     
     @property
     def lifespan_left(self):

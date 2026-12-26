@@ -13,7 +13,10 @@ The configured Django authentication backends, including LDAP, remain in use.
 `POST /api/token-logout/` revokes the local token. It retains the local user and
 groups, since the same account may also be used with Keycloak. This changes the
 previous behavior, which deleted the user on logout. Local users therefore remain
-in the database after logout. Local tokens retain their existing expiry behavior.
+in the database after logout. Local tokens expire after an inactivity interval of
+eight hours by default (REST_FRAMEWORK_TOKEN_EXPIRE_HOURS). Each successful
+use renews the interval. The expiry and remaining time in /api/meta/user
+are calculated from the most recent use.
 An in-flight request cannot recreate a token deleted by logout. Requests already
 authenticated before logout may still finish.
 

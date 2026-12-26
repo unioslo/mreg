@@ -10,6 +10,7 @@ from unittest_parametrize import ParametrizedTestCase, param, parametrize
 from typing import cast
 
 from django.conf import settings
+from django.utils import timezone
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django_auth_ldap.backend import LDAPBackend
@@ -403,6 +404,18 @@ class APITestInternals(MregAPITestCase):
 
 
 class APITokenAuthenticationTestCase(MregAPITestCase):
+    def test_sliding_deadline(self):
+        now = timezone.now()
+        token = ExpiringToken(created=now - timedelta(days=3), last_used=now - timedelta(hours=8))
+        with self.settings(REST_FRAMEWORK_TOKEN_EXPIRE_HOURS=8), mock.patch("mreg.models.base.timezone.now", return_value=now):
+            self.assertEqual(token.expire_at, now)
+            self.assertFalse(token.is_expired)
+            token.last_used -= timedelta(microseconds=1)
+            self.assertTrue(token.is_expired)
+            token.last_used = now
+            self.assertFalse(token.is_expired)
+            self.assertEqual(token.lifespan_left, timedelta(hours=8))
+
     """Test various token authentication operations."""
 
     def test_logout(self) -> None:
