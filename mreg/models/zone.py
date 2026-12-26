@@ -2,7 +2,7 @@ import ipaddress
 from collections import defaultdict, namedtuple
 from datetime import timedelta
 
-from django.db import DatabaseError, models, transaction
+from django.db import models, transaction
 from django.db.models.functions import Length
 from django.utils import timezone
 from netfields import CidrAddressField, NetManager
@@ -67,27 +67,21 @@ $TTL {default_ttl}
 """.format_map(data)
         return zf
 
+    @transaction.atomic
     def update_serialno(self, force=False):
-        """Update serialno if zone has been updated since the serial number
-        was updated.
-        """
-        # Need the have a timedelta as serialno_updated_at to not exhaust
-        # the 1000 possible daily serial numbers.
-        min_delta = timedelta(minutes=1)
-        if force or self.updated and timezone.now() > self.serialno_updated_at + min_delta:
-            new_serial = create_serialno(self.serialno)
-            # If hitting the daily limit, make sure not to change the
-            # other variables.
-            if new_serial == self.serialno:
-                return
-            self.serialno = new_serial
-            self.serialno_updated_at = timezone.now()
-            self.updated = False
-            try:
-                with transaction.atomic():
-                    self.save()
-            except DatabaseError:  # pragma: no cover
-                pass
+        """Advance a persisted serial at most once per minute unless forced."""
+        current = type(self).objects.select_for_update().get(pk=self.pk)
+        now = timezone.now()
+        if force or (current.updated and now > current.serialno_updated_at + timedelta(minutes=1)):
+            serial = create_serialno(current.serialno)
+            if serial != current.serialno:
+                current.serialno = serial
+                current.serialno_updated_at = now
+                current.updated = False
+                current.save(update_fields=["serialno", "serialno_updated_at", "updated"])
+        self.serialno = current.serialno
+        self.serialno_updated_at = current.serialno_updated_at
+        self.updated = current.updated
 
 
 class ForwardZone(BaseZone):

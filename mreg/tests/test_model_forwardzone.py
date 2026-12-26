@@ -69,11 +69,26 @@ class ModelForwardZoneTestCase(TestCase):
         # Will not update serialno just becase updated = True, requires a timedelta
         old_serial = zone.serialno
         zone.updated = True
-        zone.update_serialno()
         zone.save()
+        zone.update_serialno()
         zone.refresh_from_db()
         self.assertEqual(old_serial, zone.serialno)
         self.assertTrue(zone.updated)
+
+    def test_serial_failure_leaves_the_current_value_visible(self):
+        from unittest.mock import patch
+        from django.db import DatabaseError
+
+        zone = self.zone_sample
+        zone.save()
+        original = zone.serialno
+        with patch.object(ForwardZone, "save", side_effect=DatabaseError), self.assertRaises(DatabaseError):
+            zone.update_serialno(force=True)
+        self.assertEqual(zone.serialno, original)
+        ForwardZone.objects.filter(pk=zone.pk).update(refresh=900)
+        zone.update_serialno(force=True)
+        zone.refresh_from_db()
+        self.assertEqual(zone.refresh, 900)
 
     def test_update_serialno_wrapping(self):
         """Make sure serialno can not wrap and the zone is unchanged when hitting
