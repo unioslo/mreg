@@ -90,7 +90,7 @@ class MregAutoSchema(AutoSchema):
                 "content": {"application/json": {"schema": component.ref}},
             }
         if self.path == "/api/v1/hosts/" and self.method == "GET":
-            common = ("ip_range", "name", "name__in", "page", "page_size", "ordering")
+            common = ("ip_range", "name", "name__in", "page", "page_size", "ordering", "include_community_hosts")
             rank = {name: i for i, name in enumerate(common)}
             operation["parameters"].sort(key=lambda param: rank.get(param["name"], len(rank)))
         return operation

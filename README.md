@@ -135,6 +135,9 @@ PY
 ```
 
 The list response includes `count`, `next`, `previous` and `results`.
+For a smaller response use `GET /api/v1/hosts/?include_community_hosts=false`.
+This returns `null` for `communities[].community.hosts` and keeps all other
+host and membership fields. Omit the parameter to get the full roster.
 Open [Swagger UI](http://127.0.0.1:8000/docs/) or
 [ReDoc](http://127.0.0.1:8000/docs/redoc/) to explore other operations.
 
