@@ -187,13 +187,13 @@ The API maintains full backward compatibility for old clients:
 
 #### Update Behavior
 
-- **PATCH/PUT with `contacts`**: Replaces ALL existing contacts with the new list
-- **PATCH/PUT with `contact`** (single email): Replaces ALL existing contacts with a single-item list
-- **PATCH/PUT with `contact`** (space-separated): Replaces ALL existing contacts with the parsed list
+- **PATCH with `contacts`**: Replaces ALL existing contacts with the new list
+- **PATCH with `contact`** (single email): Replaces ALL existing contacts with a single-item list
+- **PATCH with `contact`** (space-separated): Replaces ALL existing contacts with the parsed list
 - **Not providing contact fields**: Leaves existing contacts unchanged
 - **Empty list `[]`**: Clears all contacts
 
-**Important**: Standard PATCH/PUT operations replace the entire contact list, which can lead to race conditions when multiple clients attempt to add/remove contacts simultaneously, as they all read the existing list first. To address this, atomic contact operation endpoints are provided below.
+**Important**: Standard PATCH operations replace the entire contact list, which can lead to race conditions when multiple clients attempt to add/remove contacts simultaneously, as they all read the existing list first. To address this, atomic contact operation endpoints are provided below.
 
 ### 6. Atomic Contact Operations
 
@@ -256,7 +256,7 @@ If some emails already exist:
 **Benefits:**
 
 - Atomically adds contacts without reading the full list first
-- No race condition - multiple clients can add contacts simultaneously
+- Concurrent additions to a host are serialized
 - Returns clear feedback about which emails were added vs already existed, but does not fail if some or all already exist
 
 #### Remove Contacts (Atomic)
@@ -312,7 +312,7 @@ Response (200 OK):
 **Benefits:**
 
 - Atomically removes contacts without reading the full list first
-- No race condition - multiple clients can remove contacts simultaneously
+- Concurrent removals from a host are serialized
 - Returns clear feedback about which emails were removed vs didn't exist
 - Convenient clear-all operation when no emails parameter is provided
 
@@ -325,7 +325,7 @@ Use the atomic endpoints (`/hosts/{hostname}/contacts/`) when:
 - You want to remove specific contacts without affecting others
 - You need to avoid race conditions
 
-Use standard PATCH/PUT (`/hosts/{hostname}/`) when:
+Use standard PATCH (`/hosts/{hostname}/`) when:
 
 - You want to replace the entire contact list
 - You're making multiple changes to the host and want a single transaction

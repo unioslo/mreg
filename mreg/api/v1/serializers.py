@@ -277,7 +277,14 @@ class HostContactSerializer(serializers.ModelSerializer):
 
 
 class HostContactMutationSerializer(serializers.Serializer):
-    emails = serializers.ListField(child=serializers.EmailField(), required=False)
+    emails = serializers.ListField(
+        child=serializers.EmailField(max_length=254, error_messages={"invalid": "Invalid email address."}),
+        required=False,
+    )
+
+    def validate(self, attrs):
+        validate_keys(self)
+        return attrs
 
 
 class HostContactMutationResponseSerializer(serializers.Serializer):
@@ -350,13 +357,6 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
     loc = LocSerializer(read_only=True)
     bacnetid = BACnetID_ID_Serializer(read_only=True)
 
-#    communities = CommunitySerializer(
-#        many=True,
-#        required=False,
-#        allow_null=True,
-#        help_text="Communities to which the host belongs."
-#    )
-
     # New read-only field that includes the IP mapping information.
     communities = HostCommunityMappingSerializer(
         many=True, read_only=True, source="hostcommunitymapping_set",
@@ -394,15 +394,22 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
             if Host.objects.filter(name=name).exists():
                 raise Conflict("Host already exists with name {}".format(name))
 
-        # Don't pop 'contact' here - let create/update handle it from validated_data
-        # since it's a defined field that DRF will deserialize properly
-    
-
-        # We defer all validation of community data to update and create as we cannot
-        # validate community information before IP address creation has potentially
-        # taken place during create or update.
         return data
-    
+
+    def _contact_emails(self, validated_data):
+        legacy = validated_data.pop("contact", None)
+        if "contacts" not in self.initial_data:
+            return legacy.split() if legacy else None
+        if hasattr(self.initial_data, "getlist"):
+            raw = self.initial_data.getlist("contacts")
+        else:
+            raw = self.initial_data["contacts"]
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
+            raise serializers.ValidationError({"contacts": "Expected a list of email addresses."})
+        return raw
+
     def _add_contacts_to_host(self, host: Host, contacts: list[str]) -> None:
         """
         Add contacts to a host, collecting any validation errors.
@@ -425,28 +432,8 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
         ipaddr = validated_data.pop('ipaddress', None)
         community = validated_data.pop('communities', None)
         
-        # Backward compatibility: check deprecated contact field first
-        # Try validated_data first (it's a defined field), then initial_data
-        deprecated_contact = validated_data.pop('contact', None) or self.initial_data.get('contact', None)
-        
-        # Read contacts list of emails from the raw input (supports JSON lists and multipart lists)
-        contacts = None
-        # If deprecated contact provided, use it and ignore contacts field
-        if deprecated_contact:
-            contacts = deprecated_contact.split()
-        else:
-            try:
-                # QueryDict for multipart supports getlist
-                contacts = self.initial_data.getlist('contacts')  # type: ignore[attr-defined]
-            except Exception:
-                pass
-            if contacts is None:
-                raw = self.initial_data.get('contacts', None)
-                if isinstance(raw, list):
-                    contacts = raw
-                elif isinstance(raw, str):
-                    contacts = [raw]
-        
+        contacts = self._contact_emails(validated_data)
+
         with transaction.atomic():
             host = Host.objects.create(**validated_data)
 
@@ -470,31 +457,8 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
     def update(self, instance, validated_data):
         ipaddr = validated_data.pop('ipaddress', None)
         community = validated_data.pop('communities', None)
-        # Use a sentinel value to distinguish "not provided" from "empty list"
-        _sentinel = object()
-        
-        # Backward compatibility: check deprecated contact field first
-        # Try validated_data first (it's a defined field), then initial_data
-        deprecated_contact = validated_data.pop('contact', None) or self.initial_data.get('contact', None)
-        
-        # Read contacts list of emails from the raw input (supports JSON lists and multipart lists)
-        contacts = _sentinel
-        # If deprecated contact provided, use it and ignore contacts field
-        if deprecated_contact:
-            contacts = deprecated_contact.split()
-        else:
-            try:
-                contacts_list = self.initial_data.getlist('contacts')  # type: ignore[attr-defined]
-                contacts = contacts_list
-            except Exception:
-                pass
-            if contacts is _sentinel:
-                raw = self.initial_data.get('contacts', _sentinel)
-                if isinstance(raw, list):
-                    contacts = raw
-                elif isinstance(raw, str):
-                    contacts = [raw]
-        
+        contacts = self._contact_emails(validated_data)
+
         with transaction.atomic():
             # Update host fields
             for attr, value in validated_data.items():
@@ -516,9 +480,8 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
                 Ipaddress.objects.create(host=instance, ipaddress=ipaddr)
             
             # Update contact emails if provided (replaces all contacts)
-            # Check against sentinel to allow empty list [] to clear all contacts
             # Note: instance must be saved before manipulating M2M relationships
-            if contacts is not _sentinel:
+            if contacts is not None:
                 instance.contacts.clear()
                 if contacts:  # Only add if list is not empty
                     self._add_contacts_to_host(instance, contacts)
