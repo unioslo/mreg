@@ -4,7 +4,7 @@ import datetime
 
 import structlog
 
-from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import Model
 from django.forms import model_to_dict
@@ -28,10 +28,10 @@ class DjangoJSONModelEncoder(DjangoJSONEncoder):
 
 def record_host_membership(user, host, relation, action, **changes):
     """A direct membership edit and its audit record commit together."""
-    History.objects.create(
+    History(
         user=user.username, resource="host", name=host.name, model_id=host.pk,
         model=relation, action=action, data=changes,
-    )
+    ).save_checked()
 
 
 class HistoryLog:
@@ -67,13 +67,7 @@ class HistoryLog:
             data=json_data,
             data_v1=json.dumps(json_data),
         )
-
-        try:
-            history.full_clean()
-        except ValidationError:
-            log.exception("ValidationError occured during full_clean()", exc_info=True)
-            return
-        history.save()
+        history.save_checked()
 
     @staticmethod
     def normalize_lowercase_fields(serializer, data):
@@ -121,24 +115,21 @@ class HistoryLog:
             action=action,
             data=data,
         )
+        history.save_checked()
 
-        try:
-            history.full_clean()
-        except ValidationError:
-            log.exception("ValidationError occured during full_clean()", exc_info=True)
-            return
-        history.save()
-
+    @transaction.atomic
     def perform_create(self, serializer, **kwargs):
         super().perform_create(serializer)
         self.save_log_create(serializer)
 
+    @transaction.atomic
     def perform_update(self, serializer):
         # Make sure to get the original data before serializer.save()
         self.orig_data = self.get_serializer(serializer.instance).data
         super().perform_update(serializer)
         self.save_log_update(serializer)
 
+    @transaction.atomic
     def perform_destroy(self, instance):
         serializer = self.get_serializer(instance)
         # Keep copy before it is destroyed
@@ -146,6 +137,7 @@ class HistoryLog:
         super().perform_destroy(instance)
         self.save_log("destroy", serializer, data)
 
+    @transaction.atomic
     def perform_m2m_alteration(self, method, instance):
         super().perform_m2m_alteration(method, instance)
         self.save_log_m2m_alteration(method, instance)

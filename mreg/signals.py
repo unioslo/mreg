@@ -4,7 +4,6 @@ import re
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.signals import (
     m2m_changed,
@@ -75,11 +74,7 @@ def _signal_history(resource, name, action, model, model_id, data):
         data=data,
     )
 
-    try:
-        history.full_clean()
-    except ValidationError:
-        return
-    history.save()
+    history.save_checked()
 
 
 def _signal_host_history(host, action, model, data):

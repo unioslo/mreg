@@ -75,9 +75,10 @@ class SignalsTest(TestCase):
         _signal_history("host", "h", "create", "Host", 1, {"a": 1})
         self.assertTrue(History.objects.exists())  # type: ignore[attr-defined]
 
-        # should ignore invalid history (model too long triggers ValidationError)
+        from django.core.exceptions import ValidationError
         before = History.objects.count()  # type: ignore[attr-defined]
-        _signal_history("host", "h", "create", "M" * 200, 1, {"a": 1})
+        with self.assertRaises(ValidationError):
+            _signal_history("host", "h", "create", "M" * 200, 1, {"a": 1})
         self.assertEqual(History.objects.count(), before)  # type: ignore[attr-defined]
 
     def test_populate_user_from_ldap(self):
