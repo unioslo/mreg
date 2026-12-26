@@ -1,4 +1,4 @@
-from rest_framework.exceptions import MethodNotAllowed, ValidationError
+from rest_framework.exceptions import ValidationError
 
 from mreg.api.errors import Conflict
 from mreg.api.responses import created_response
@@ -69,9 +69,4 @@ class BACnetIDDetail(MregPermissionsUpdateDestroy, MregRetrieveUpdateDestroyAPIV
     permission_classes = (IsGrantedNetGroupRegexPermission,)
     lookup_field = "id"
 
-    # Don't allow patch or put requests
-    def patch(self, request, *args, **kwargs):
-        raise MethodNotAllowed(request.method)
-
-    def put(self, request, *args, **kwargs):
-        raise MethodNotAllowed(request.method)
+    http_method_names = ["get", "delete", "head", "options"]
