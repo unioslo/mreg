@@ -142,7 +142,7 @@ class APIZonefileTestCase(MregAPITestCase):
 
         result = forward_file.get_glue(host.name)
 
-        self.assertEqual(result, f"OPS: no ipaddress for name server {host.name}\n")
+        self.assertEqual(result, f"; OPS: no ipaddress for name server {host.name}\n")
 
     def test_get_ns_data_without_nameservers(self):
         delegation = ForwardZoneDelegation.objects.create(
@@ -153,7 +153,7 @@ class APIZonefileTestCase(MregAPITestCase):
 
         result = forward_file.get_ns_data(ForwardZoneDelegation.objects.filter(id=delegation.id))
 
-        self.assertEqual(result, f"OPS: NO NS FOR {delegation.name}\n")
+        self.assertEqual(result, f"; OPS: NO NS FOR {delegation.name}\n")
 
     def test_get_reverse_zones(self):
         rev_v4 = self.create_reverse_zone('10.10.in-addr.arpa')
@@ -222,3 +222,18 @@ class APIZonefileTestCase(MregAPITestCase):
         self.assertNotIn("host1.example.org", self._get_zone(source))
         self.assertIn("host1.example.org", self._get_zone(target))
         self.assertNotIn("host1.example.org", self._get_zone(parent))
+
+    def test_txt_handles_multibyte_and_special_octets(self):
+        zone = ForwardFile(self.forward)
+        txt = zone.txt_zf_string("test", "", "a" * 254 + "ø")
+        self.assertIn("a" * 254 + r'\195" "\184"', txt)
+        special = zone.txt_zf_string("test", "", 'a;"b\\c\n')
+        self.assertIn(r'"a;\034b\092c\010"', special)
+        self.assertEqual(len(special.splitlines()), 1)
+
+    def test_sshfp_uses_record_ttl(self):
+        from mreg.models.resource_records import Sshfp
+
+        host = Host.objects.get(name="host1.example.org")
+        Sshfp.objects.create(host=host, ttl=600, algorithm=1, hash_type=1, fingerprint="ab" * 20)
+        self.assertIn("600 IN SSHFP", self._get_zone(self.forward))
