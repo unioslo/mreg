@@ -10,7 +10,7 @@ from django_filters import rest_framework as rest_filters
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import filters, generics, status
 from rest_framework.decorators import api_view
-from rest_framework.exceptions import (ErrorDetail, MethodNotAllowed, NotFound,
+from rest_framework.exceptions import (ErrorDetail, NotFound,
                                         ParseError, UnsupportedMediaType, ValidationError)
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
@@ -223,8 +223,8 @@ class MregRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
             status=status.HTTP_204_NO_CONTENT, headers={"Location": location}
         )
 
-    def put(self, request, *args, **kwargs):
-        raise MethodNotAllowed(request.method)
+    http_method_names = ["get", "patch", "delete", "head", "options"]
+    patch_returns_location = True
 
 
 class MregListCreateAPIView(MregMixin, generics.ListCreateAPIView):

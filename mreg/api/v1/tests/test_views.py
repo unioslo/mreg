@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 from django.test import RequestFactory, SimpleTestCase
-from rest_framework.exceptions import MethodNotAllowed, PermissionDenied
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
@@ -208,10 +208,10 @@ class MethodHandlingTests(SimpleTestCase):
     def test_put_method_not_allowed(self):
         request = APIRequestFactory().put("/")
 
-        with self.assertRaises(MethodNotAllowed) as context:
-            MregRetrieveUpdateDestroyAPIView().put(request)
-
-        self.assertEqual(context.exception.status_code, 405)
+        view = MregRetrieveUpdateDestroyAPIView.as_view(permission_classes=[])
+        response = view(request)
+        self.assertEqual(response.status_code, 405)
+        self.assertNotIn("PUT", response["Allow"])
 
 
 class HostListPostTest(MregAPITestCase):

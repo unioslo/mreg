@@ -6,7 +6,7 @@ from django.db.models import Model
 from django.shortcuts import get_object_or_404
 
 from rest_framework import status
-from rest_framework.exceptions import MethodNotAllowed, NotFound, ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
 from mreg.api.errors import Conflict
@@ -43,9 +43,6 @@ class M2MDetail(M2MBase, ABC):
     get:
     Returns details for the specified m2mrelation member.
 
-    patch:
-    Not allowed.
-
     delete:
     Delete the specified m2mrelation member.
     """
@@ -80,8 +77,7 @@ class M2MDetail(M2MBase, ABC):
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
-    def patch(self, request, *args, **kwargs):
-        raise MethodNotAllowed(request.method)
+    http_method_names = ["get", "delete", "head", "options"]
 
     def delete(self, request, *args, **kwargs):
         instance = self.get_object()

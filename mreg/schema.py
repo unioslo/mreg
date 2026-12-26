@@ -1,11 +1,24 @@
 """Authentication extensions for the generated OpenAPI document."""
 
-from typing import TYPE_CHECKING
-
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
+from drf_spectacular.openapi import AutoSchema
 
-if TYPE_CHECKING:
-    from drf_spectacular.openapi import AutoSchema
+
+class MregAutoSchema(AutoSchema):
+    """Describe MREG's common write responses without changing operation IDs."""
+
+    def get_operation(self, *args, **kwargs):
+        operation = super().get_operation(*args, **kwargs)
+        if operation is None:
+            return None
+        if self.method == "PATCH" and getattr(self.view, "patch_returns_location", False):
+            responses = operation["responses"]
+            responses.pop("200", None)
+            responses["204"] = {
+                "description": "Updated. Fetch the resource at the URL in the Location header.",
+                "headers": {"Location": {"schema": {"type": "string"}, "description": "Updated resource URL"}},
+            }
+        return operation
 
 
 class KeycloakBearerScheme(OpenApiAuthenticationExtension):

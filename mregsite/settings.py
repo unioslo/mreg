@@ -279,7 +279,7 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'mreg.api.permissions.IsAuthenticatedAndReadOnly',
     ),
-    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    'DEFAULT_SCHEMA_CLASS': 'mreg.schema.MregAutoSchema',
     
     # Other settings
     "EXCEPTION_HANDLER": "drf_standardized_errors.handler.exception_handler"

@@ -69,3 +69,22 @@ class OpenAPISchemaTest(SimpleTestCase):
 
     def test_default_schema_has_no_keycloak_scheme(self) -> None:
         self.assertNotIn("keycloakBearer", self.schema["components"]["securitySchemes"])
+
+    def test_method_and_status_contracts(self):
+        paths = self.schema["paths"]
+        for path, methods in paths.items():
+            policy = path in {
+                "/api/v1/networkpolicies/{id}", "/api/v1/networkpolicyattributes/{id}",
+                "/api/v1/networks/{network}/communities/{cpk}",
+            }
+            self.assertEqual("put" in methods, policy, path)
+            if "patch" in methods:
+                responses = methods["patch"]["responses"]
+                if policy:
+                    self.assertIn("200", responses)
+                else:
+                    self.assertNotIn("200", responses)
+                    self.assertIn("Location", responses["204"]["headers"])
+                    self.assertNotIn("content", responses["204"])
+        for path in ("/api/v1/bacnet/ids/{id}", "/api/v1/hostgroups/{name}/hosts/{host}"):
+            self.assertEqual(set(paths[path]), {"get", "delete"})
