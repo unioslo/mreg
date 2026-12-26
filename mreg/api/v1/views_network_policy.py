@@ -6,7 +6,10 @@ from rest_framework import exceptions, generics, response, status
 from mreg.api.errors import Conflict
 from mreg.api.responses import created_response_at_url
 
-from mreg.api.permissions import IsGrantedNetGroupRegexPermission, IsSuperOrNetworkAdminMember
+from mreg.api.permissions import (
+    IsGrantedNetGroupRegexOrNetworkAdmin,
+    IsSuperOrNetworkAdminMember,
+)
 from mreg.api.v1.endpoints import URL
 from mreg.api.v1.filters import CommunityFilterSet, HostFilterSet, NetworkPolicyAttributeFilterSet, NetworkPolicyFilterSet
 from mreg.api.v1.serializers import CommunitySerializer, HostSerializer, NetworkPolicyAttributeSerializer, NetworkPolicySerializer
@@ -124,7 +127,7 @@ class NetworkPolicyAttributeDetail(JSONContentTypeMixin, generics.RetrieveUpdate
 
 class NetworkCommunityList(JSONContentTypeMixin, CommunityLogMixin, generics.ListCreateAPIView):
     serializer_class = CommunitySerializer
-    permission_classes = (IsGrantedNetGroupRegexPermission | IsSuperOrNetworkAdminMember,)
+    permission_classes = (IsGrantedNetGroupRegexOrNetworkAdmin,)
     filterset_class = CommunityFilterSet
 
     def get_queryset(self):
@@ -171,7 +174,7 @@ class NetworkCommunityList(JSONContentTypeMixin, CommunityLogMixin, generics.Lis
 # Retrieve, update, or delete a specific Community under a specific Network
 class NetworkCommunityDetail(JSONContentTypeMixin, CommunityLogMixin, generics.RetrieveUpdateDestroyAPIView):
     serializer_class = CommunitySerializer
-    permission_classes = (IsGrantedNetGroupRegexPermission | IsSuperOrNetworkAdminMember,)
+    permission_classes = (IsGrantedNetGroupRegexOrNetworkAdmin,)
 
     def get_queryset(self):
         network = self.kwargs.get("network")
@@ -210,7 +213,7 @@ class HostInCommunityMixin(JSONContentTypeMixin, HostCommunityMappingLogMixin):
 # List all hosts in a specific community, or add a host to a community
 class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView):
     serializer_class = HostSerializer
-    permission_classes = (IsGrantedNetGroupRegexPermission | IsSuperOrNetworkAdminMember,)
+    permission_classes = (IsGrantedNetGroupRegexOrNetworkAdmin,)
 
     def get_queryset(self):
         if "network" not in self.kwargs or "cpk" not in self.kwargs:
@@ -267,7 +270,7 @@ class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView)
 # Retrieve or delete a specific host in a specific community
 class NetworkCommunityHostDetail(HostInCommunityMixin, generics.RetrieveDestroyAPIView):
     serializer_class = HostSerializer
-    permission_classes = (IsGrantedNetGroupRegexPermission | IsSuperOrNetworkAdminMember,)
+    permission_classes = (IsGrantedNetGroupRegexOrNetworkAdmin,)
 
     def get_queryset(self):
         if "network" not in self.kwargs or "cpk" not in self.kwargs:

@@ -16,12 +16,17 @@ from pathlib import Path
 import sys
 from typing import Literal
 
+from django.core.exceptions import ImproperlyConfigured
 import structlog
 
 import mreg.log_processors
 import mreg.__about__
 from mreg.auth_backends import DIRECTORY_BACKENDS, LEGACY_BACKENDS
 from mreg.env import envvar, parse_protected_policy_attrs
+from mreg.policy.config import (
+    resolve_policy_mode,
+    validate_policy_configuration,
+)
 
 
 TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
@@ -36,6 +41,18 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SECRET_KEY = ")e#67040xjxar=zl^y#@#b*zilv2dxtraj582$^(e6!wf++_n#"
 
 LOG_LEVEL = envvar("MREG_LOG_LEVEL", "CRITICAL").upper()
+POLICY_PARITY_LOG_LEVEL = envvar("MREG_POLICY_PARITY_LOG_LEVEL", "WARNING").upper()
+POLICY_BASE_URL = envvar("MREG_POLICY_BASE_URL", "").strip()
+POLICY_MODE = envvar("MREG_POLICY_MODE", "")
+POLICY_MAX_BATCH_SIZE = envvar("MREG_POLICY_MAX_BATCH_SIZE", 1024)
+POLICY_REVISION = envvar("MREG_POLICY_REVISION", "").strip()
+POLICY_PARITY_LOG_DETAILS = envvar("MREG_POLICY_PARITY_LOG_DETAILS", False)
+POLICY_TIMEOUT_SECONDS = envvar("MREG_POLICY_TIMEOUT_SECONDS", 5.0)
+POLICY_CIRCUIT_FAILURES = envvar("MREG_POLICY_CIRCUIT_FAILURES", 5)
+POLICY_CIRCUIT_RESET_SECONDS = envvar("MREG_POLICY_CIRCUIT_RESET_SECONDS", 30.0)
+POLICY_ROLLOUT_MIN_COMPARISONS = envvar("MREG_POLICY_ROLLOUT_MIN_COMPARISONS", 10_000)
+POLICY_ROLLOUT_MAX_MISMATCH_RATE = envvar("MREG_POLICY_ROLLOUT_MAX_MISMATCH_RATE", 0.001)
+POLICY_ROLLOUT_MAX_ERROR_RATE = envvar("MREG_POLICY_ROLLOUT_MAX_ERROR_RATE", 0.001)
 
 REQUESTS_THRESHOLD_SLOW = envvar("MREG_REQUESTS_THRESHOLD_SLOW", 1000)
 REQUESTS_LOG_LEVEL_SLOW = envvar("MREG_REQUESTS_LOG_LEVEL_SLOW", "WARNING")
@@ -339,6 +356,16 @@ else: # pragma: no cover
     ]
 
 
+# Share a single rotating file handler. Two handlers writing to the same
+# path can continue writing to different files after a rotation.
+_log_levels = logging.getLevelNamesMapping()
+
+
+def _log_threshold(record: logging.LogRecord) -> bool:
+    level = POLICY_PARITY_LOG_LEVEL if record.name == "mreg.policy.parity" else LOG_LEVEL
+    return record.levelno >= _log_levels[level]
+
+
 logging.config.dictConfig(
     {
         "version": 1,
@@ -360,12 +387,12 @@ logging.config.dictConfig(
         },
         "handlers": {
             "default": {
-                "level": LOG_LEVEL,
+                "filters": [_log_threshold],
                 "class": "logging.StreamHandler",
                 "formatter": "colored",
             },
             "file": {
-                "level": LOG_LEVEL,
+                "filters": [_log_threshold],
                 "class": "logging.handlers.RotatingFileHandler",
                 "maxBytes": LOG_FILE_SIZE,
                 "backupCount": LOG_FILE_COUNT,
@@ -378,6 +405,11 @@ logging.config.dictConfig(
                 "handlers": ["default", "file"],
                 "level": "DEBUG",
                 "propagate": True,
+            },
+            "mreg.policy.parity": {
+                "handlers": ["default", "file"],
+                "level": POLICY_PARITY_LOG_LEVEL,
+                "propagate": False,
             },
         },
     }
@@ -418,7 +450,7 @@ except ImportError:
 MREG_PROFILING_ENABLED = envvar("MREG_PROFILING_ENABLED", False)
 
 # Use cProfile for profiling of the selected views.
-# If this is disabled, silk will only collect request/response data and timings, 
+# If this is disabled, silk will only collect request/response data and timings,
 # but not detailed profiling information.
 SILKY_PYTHON_PROFILER = envvar("MREG_SILKY_PYTHON_PROFILER", True)
 
@@ -442,6 +474,18 @@ if MREG_OIDC_ENABLED:
         *REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"],
         "mreg.authentication.KeycloakBearerAuthentication",
     )
+
+# Resolve after local overrides.
+try:
+    _policy_mode = resolve_policy_mode(POLICY_MODE)
+    validate_policy_configuration(
+        _policy_mode, POLICY_BASE_URL, timeout=POLICY_TIMEOUT_SECONDS,
+        failures=POLICY_CIRCUIT_FAILURES, reset=POLICY_CIRCUIT_RESET_SECONDS,
+        max_batch_size=POLICY_MAX_BATCH_SIZE, revision=POLICY_REVISION,
+    )
+except ValueError as exc:
+    raise ImproperlyConfigured(str(exc)) from exc
+POLICY_MODE = _policy_mode.value
 
 if TESTING or "CI" in os.environ:
     SUPERUSER_GROUP = "default-super-group"
@@ -474,7 +518,7 @@ if "DATABASES" not in globals():
             "NAME": MREG_DB_NAME,
             "USER": MREG_DB_USER,
             "PASSWORD": MREG_DB_PASSWORD,
-            "HOST": MREG_DB_HOST,        
+            "HOST": MREG_DB_HOST,
             "PORT": MREG_DB_PORT,
             "CONN_MAX_AGE": 0,  # Let the pool manage connection lifecycle
             "OPTIONS": {
@@ -496,10 +540,10 @@ if MREG_PROFILING_ENABLED:
             "Install silk with `uv sync --(only-)group profile` or disable profiling."
         )
         sys.exit(1)
-    
+
     # NOTE: logging happens twice here on startup for some reason...
     logger.warning("Profiling is enabled. All requests will be profiled with Silk. This will impact performance.")
-    
+
     # Define views to enable Silk profiling for
     # (Can be overridden by setting SILKY_DYNAMIC_PROFILING in local_settings.py)
     if "SILKY_DYNAMIC_PROFILING" not in globals():
@@ -570,7 +614,7 @@ if MREG_PROFILING_ENABLED:
                 'name': 'Get Role Hosts',
             },
         ]
-    
+
     # Ensure the profiler result path exists and is writable before enabling Silk
     if SILKY_PYTHON_PROFILER_RESULT_PATH:
         p = Path(SILKY_PYTHON_PROFILER_RESULT_PATH)

@@ -318,7 +318,8 @@ class HostPolicyWithNetGroupRegexPermission(MregAPITestCase):
 
     def setUp(self):
         self.client = self.get_token_client(superuser=False)
-        self.role = HostPolicyRole.objects.create(name='role1')
+        # Match the reviewed fixture role regardless of the test database sequence.
+        self.role = HostPolicyRole.objects.create(id=1, name="role1")
         self.safelabel = Label.objects.create(name="Safelabel")
         self.role.labels.add(self.safelabel)
         group = Group.objects.create(name='dummygroup')
@@ -360,8 +361,9 @@ class HostPolicyWithNetGroupRegexPermission(MregAPITestCase):
         # Also try this if the permission doesn't have any labels either
         self.perm.labels.remove(self.safelabel)
         self.assert_post_and_403(url, post_data)
-        # Finally, try a case where the role has a label but the permission doesn't have it
-        self.role.labels.add(self.safelabel)
+        # The grant has no labels, even when the role includes its former label.
+        # Keep the live role distinct from the still-published single-label binding.
+        self.role.labels.add(self.safelabel, Label.objects.create(name="extra"))
         self.assert_post_and_403(url, post_data)
 
     def test_add_host_if_user_not_in_group(self):

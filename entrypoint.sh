@@ -3,16 +3,7 @@ set -e
 cd /app
 uv run ./manage.py create_citext_extension
 uv run ./manage.py migrate
-#uv run ./manage.py runserver 0.0.0.0:8000
+uv run ./manage.py check_policy_server --if-enforcing
 
-# pass signals on to the gunicorn process
-function sigterm()
-{
-	echo "Received SIGTERM"
-	kill -term `cat /var/run/gunicorn.pid`
-}
-trap sigterm SIGTERM
-
-# doing it this way to be able to forward signals
-uv run gunicorn --workers=3 --bind=0.0.0.0 mregsite.wsgi --pid /var/run/gunicorn.pid &
-wait $!
+# The Prometheus registry is process-local. Scale by adding scrape targets.
+exec uv run gunicorn --workers=1 --threads=3 --bind=0.0.0.0 mregsite.wsgi --pid /var/run/gunicorn.pid

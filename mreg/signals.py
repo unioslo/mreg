@@ -317,6 +317,12 @@ def prevent_nameserver_deletion(sender, instance, using, **kwargs):
 def cleanup_network_permissions(sender, instance, **kwargs):
     """Remove any permissions equal to or smaller than the newly deleted
     Network's network range."""
+    from mreg.api.treetop import policy_enforcement_enabled
+
+    # In enforcement grants belong to CIDRs, independently of Network rows.
+    # Deleting an inventory row must not mutate the frozen export source.
+    if policy_enforcement_enabled():
+        return
     NetGroupRegexPermission.objects.filter(
         range__net_contained_or_equal=instance.network
     ).delete()
@@ -358,7 +364,7 @@ def send_event_ip_removed_from_host(sender, instance, **kwargs):
         "ipaddress": instance.ipaddress,
         "action": "remove_ip_from_host",
     }
-    MQSender().send_event(obj, "host.ipaddress")
+    transaction.on_commit(lambda: MQSender().send_event(obj, "host.ipaddress"), using=kwargs.get("using"))
 
 
 @receiver(post_save, sender=Ipaddress)
@@ -368,7 +374,7 @@ def send_event_ip_added_to_host(sender, instance, created, **kwargs):
         "ipaddress": instance.ipaddress,
         "action": "add_ip_to_host",
     }
-    MQSender().send_event(obj, "host.ipaddress")
+    transaction.on_commit(lambda: MQSender().send_event(obj, "host.ipaddress"), using=kwargs.get("using"))
 
 
 # In case of host rename, we need to know the old name, so we
@@ -398,7 +404,7 @@ def send_event_host_created(sender, instance, created, **kwargs):
             "host": instance.name,
             "action": "host_created",
         }
-        MQSender().send_event(obj, "host")
+        transaction.on_commit(lambda: MQSender().send_event(obj, "host"), using=kwargs.get("using"))
     else:
         # There are situations in Django where singals do not
         # complete correctly, or pre_save isn't triggered at
@@ -420,7 +426,7 @@ def send_event_host_created(sender, instance, created, **kwargs):
                 "host": instance.name,
                 "action": "host_updated",
             }
-        MQSender().send_event(obj, "host")
+        transaction.on_commit(lambda: MQSender().send_event(obj, "host"), using=kwargs.get("using"))
 
 
 @receiver(post_delete, sender=Host)
@@ -429,7 +435,7 @@ def send_event_host_removed(sender, instance, **kwargs):
         "host": instance.name,
         "action": "host_removed",
     }
-    MQSender().send_event(obj, "host")
+    transaction.on_commit(lambda: MQSender().send_event(obj, "host"), using=kwargs.get("using"))
 
 
 @receiver(m2m_changed, sender=Host.contacts.through)

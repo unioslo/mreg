@@ -363,8 +363,8 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
         allow_null=True, help_text="Communities to which the host belongs, with IP mapping."
     )
     
-    # Contacts: read returns full objects; write is handled manually via initial_data
-    contacts = HostContactSerializer(many=True, read_only=True, help_text="Contact email addresses for this host (read-only).")
+    # Return contact objects on reads and normalize writable email lists in validate().
+    contacts = HostContactSerializer(many=True, read_only=True, help_text="Contact objects on read. Supply email addresses on write.")
     contact = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -394,15 +394,22 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
             if Host.objects.filter(name=name).exists():
                 raise Conflict("Host already exists with name {}".format(name))
 
-        # Don't pop 'contact' here - let create/update handle it from validated_data
-        # since it's a defined field that DRF will deserialize properly
-    
-
-        # We defer all validation of community data to update and create as we cannot
-        # validate community information before IP address creation has potentially
-        # taken place during create or update.
+        # Normalize once for authorization and persistence. Keep the legacy
+        # contact field in validated_data for the host history entry.
+        if "contact" in self.initial_data:
+            data["contacts"] = (data.get("contact") or "").split()
+        elif "contacts" in self.initial_data:
+            if hasattr(self.initial_data, "getlist"):
+                contacts = self.initial_data.getlist("contacts")
+            else:
+                contacts = self.initial_data["contacts"]
+                if isinstance(contacts, str):
+                    contacts = [contacts]
+            if not isinstance(contacts, list) or not all(isinstance(email, str) for email in contacts):
+                raise serializers.ValidationError({"contacts": "Expected a list of email addresses."})
+            data["contacts"] = list(dict.fromkeys(contacts))
         return data
-    
+
     def _add_contacts_to_host(self, host: Host, contacts: list[str]) -> None:
         """
         Add contacts to a host, collecting any validation errors.
@@ -424,29 +431,8 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
     def create(self, validated_data):
         ipaddr = validated_data.pop('ipaddress', None)
         community = validated_data.pop('communities', None)
-        
-        # Backward compatibility: check deprecated contact field first
-        # Try validated_data first (it's a defined field), then initial_data
-        deprecated_contact = validated_data.pop('contact', None) or self.initial_data.get('contact', None)
-        
-        # Read contacts list of emails from the raw input (supports JSON lists and multipart lists)
-        contacts = None
-        # If deprecated contact provided, use it and ignore contacts field
-        if deprecated_contact:
-            contacts = deprecated_contact.split()
-        else:
-            try:
-                # QueryDict for multipart supports getlist
-                contacts = self.initial_data.getlist('contacts')  # type: ignore[attr-defined]
-            except Exception:
-                pass
-            if contacts is None:
-                raw = self.initial_data.get('contacts', None)
-                if isinstance(raw, list):
-                    contacts = raw
-                elif isinstance(raw, str):
-                    contacts = [raw]
-        
+        validated_data.pop("contact", None)
+        contacts = validated_data.pop("contacts", None)
         with transaction.atomic():
             host = Host.objects.create(**validated_data)
 
@@ -470,31 +456,8 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
     def update(self, instance, validated_data):
         ipaddr = validated_data.pop('ipaddress', None)
         community = validated_data.pop('communities', None)
-        # Use a sentinel value to distinguish "not provided" from "empty list"
-        _sentinel = object()
-        
-        # Backward compatibility: check deprecated contact field first
-        # Try validated_data first (it's a defined field), then initial_data
-        deprecated_contact = validated_data.pop('contact', None) or self.initial_data.get('contact', None)
-        
-        # Read contacts list of emails from the raw input (supports JSON lists and multipart lists)
-        contacts = _sentinel
-        # If deprecated contact provided, use it and ignore contacts field
-        if deprecated_contact:
-            contacts = deprecated_contact.split()
-        else:
-            try:
-                contacts_list = self.initial_data.getlist('contacts')  # type: ignore[attr-defined]
-                contacts = contacts_list
-            except Exception:
-                pass
-            if contacts is _sentinel:
-                raw = self.initial_data.get('contacts', _sentinel)
-                if isinstance(raw, list):
-                    contacts = raw
-                elif isinstance(raw, str):
-                    contacts = [raw]
-        
+        validated_data.pop("contact", None)
+        contacts = validated_data.pop("contacts", None)
         with transaction.atomic():
             # Update host fields
             for attr, value in validated_data.items():
@@ -515,14 +478,12 @@ class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
                     raise serializers.ValidationError({"ipaddress": "Invalid IP address."})
                 Ipaddress.objects.create(host=instance, ipaddress=ipaddr)
             
-            # Update contact emails if provided (replaces all contacts)
-            # Check against sentinel to allow empty list [] to clear all contacts
-            # Note: instance must be saved before manipulating M2M relationships
-            if contacts is not _sentinel:
-                instance.contacts.clear()
-                if contacts:  # Only add if list is not empty
-                    self._add_contacts_to_host(instance, contacts)
-            
+            if contacts is not None:
+                removed = [item for item in instance.contacts.all() if item.email not in contacts]
+                if removed:
+                    instance.contacts.remove(*removed)
+                self._add_contacts_to_host(instance, contacts)
+
             # Assign or unassign community
             if community is not None:
                 if community:
@@ -580,6 +541,7 @@ class NameServerSerializer(ValidationMixin, serializers.ModelSerializer):
 class NetworkExcludedRangeSerializer(ValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = NetworkExcludedRange
+        extra_kwargs = {"network": {"required": False}}
         fields = '__all__'
 
     def validate(self, data):
@@ -591,7 +553,12 @@ class NetworkExcludedRangeSerializer(ValidationMixin, serializers.ModelSerialize
 
         start_ip = _get_ip('start_ip')
         end_ip = _get_ip('end_ip')
-        network_obj = data.get('network') or self.instance.network
+        network_obj = self.context["view"].parent_network
+        if "network" in data and data["network"] != network_obj:
+            raise serializers.ValidationError({"network": "Must match the network in the URL."})
+        data["network"] = network_obj
+        if start_ip.version != network_obj.network.version or end_ip.version != network_obj.network.version:
+            raise serializers.ValidationError("Address family must match the network.")
         if start_ip > end_ip:
             raise serializers.ValidationError(
                 f"start_ip {start_ip} larger than end_ip {end_ip}")
@@ -600,8 +567,7 @@ class NetworkExcludedRangeSerializer(ValidationMixin, serializers.ModelSerialize
                 raise serializers.ValidationError(
                     f"IP {ip} is not contained in {network_obj.network}")
         for existing in network_obj.excluded_ranges.all():
-            if start_ip <= ipaddress.ip_address(existing.start_ip) <= end_ip or \
-              start_ip <= ipaddress.ip_address(existing.end_ip) <= end_ip:
+            if start_ip <= ipaddress.ip_address(existing.end_ip) and ipaddress.ip_address(existing.start_ip) <= end_ip:
                 if hasattr(self.instance, 'pk'):
                     if existing == self.instance:
                         continue

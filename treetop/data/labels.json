@@ -1,0 +1,408 @@
+[
+  {
+    "target": {
+      "resource_type": "MREG::Host",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Ipaddress",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Cname",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Hinfo",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Loc",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Mx",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Naptr",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::NameServer",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::PtrOverride",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Sshfp",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Srv",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::Txt",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::BACnetID",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  },
+  {
+    "target": {
+      "resource_type": "MREG::HostPolicyRole",
+      "attribute": "nameLabels"
+    },
+    "field": "hostname",
+    "patterns": [
+      {
+        "name": "dns_wildcard",
+        "regex": "\\*"
+      },
+      {
+        "name": "dns_wildcard_valid_depth",
+        "regex": "^(?:[^.]+\\.){3,}[^.]+$"
+      },
+      {
+        "name": "dns_underscore",
+        "regex": "_"
+      },
+      {
+        "name": "netgroup_5ffe5b162fe5",
+        "regex": ".*\\.example\\.org$"
+      },
+      {
+        "name": "netgroup_59e04f6ba652",
+        "regex": "^web-[0-9]+"
+      }
+    ]
+  }
+]

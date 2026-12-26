@@ -25,9 +25,11 @@ dependencies = [
     # For OpenAPI schema generation
     # Pinned to prevent breaking changes: https://drf-spectacular.readthedocs.io/en/latest/readme.html#release-management
     "drf-spectacular[sidecar]==0.30.0",
+    "httpx>=0.28,<1",
+    "treetop-client>=0.2.0,<0.3",
     # For testing inside Docker image
     "unittest-parametrize",
-    "prometheus-client>=0.20",
+    "prometheus-client>=0.24",
     "tblib>=3.2.2",
     "python-dotenv>=1.2.3",
 ]

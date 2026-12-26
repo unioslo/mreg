@@ -1231,10 +1231,10 @@ class NetworkPolicyPermissionsTestCase(ParametrizedTestCase, MregAPITestCase):
         super().setUp()
         self.set_client_format_json()
 
-    def grant_user_access_to_network(self, network: Network):
-        group, _ = Group.objects.get_or_create(name="testgroup")
+    def grant_user_access_to_network(self, network: Network, group_name="testgroup"):
+        group, _ = Group.objects.get_or_create(name=group_name)
         group.user_set.add(self.user)
-        NetGroupRegexPermission.objects.create(group="testgroup", range=network.network, regex=r"^irrelevant$")
+        NetGroupRegexPermission.objects.create(group=group_name, range=network.network, regex=r"^irrelevant$")
         self.addCleanup(group.delete)
 
     def test_permissions_create_network_policy(self):
@@ -1272,7 +1272,8 @@ class NetworkPolicyPermissionsTestCase(ParametrizedTestCase, MregAPITestCase):
 
         Note that users with network permissions should be able to create communities within the network."""
         network = Network.objects.create(network="10.0.0.0/24", description="test_network")
-        network_other = Network.objects.create(network="10.0.1.0/24", description="test_network_other")
+        # Use the two disjoint group/range pairs in the published test bundle.
+        network_other = Network.objects.create(network="11.22.33.0/24", description="test_network_other")
         self.addCleanup(network.delete)
         self.addCleanup(network_other.delete)
 
@@ -1282,7 +1283,7 @@ class NetworkPolicyPermissionsTestCase(ParametrizedTestCase, MregAPITestCase):
 
         with self.temporary_client_as_normal_user():
             self.assert_post_and_403(f"{NETWORK_ENDPOINT}{network.network}/communities/", data={"name": "community"})
-            self.grant_user_access_to_network(network_other)
+            self.grant_user_access_to_network(network_other, "dummygroup")
             self.assert_post_and_403(f"{NETWORK_ENDPOINT}{network.network}/communities/", data={"name": "community"})
             self.grant_user_access_to_network(network)
             self.assert_post_and_201(f"{NETWORK_ENDPOINT}{network.network}/communities/", data={"name": "community"})

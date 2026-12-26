@@ -1,0 +1,85 @@
+{
+  "permissions": [
+    {
+      "group": "testgroup",
+      "labels": [
+        "safelabel"
+      ],
+      "range": "10.0.0.0/24",
+      "regex": ".*\\.example\\.org$"
+    },
+    {
+      "group": "testgroup",
+      "labels": [
+        "safelabel"
+      ],
+      "range": "10.1.0.0/25",
+      "regex": ".*\\.example\\.org$"
+    },
+    {
+      "group": "dummygroup",
+      "labels": [
+        "safelabel"
+      ],
+      "range": "11.22.33.0/24",
+      "regex": ".*\\.example\\.org$"
+    },
+    {
+      "group": "testgroup",
+      "labels": [
+        "safelabel"
+      ],
+      "range": "192.168.1.0/24",
+      "regex": ".*\\.example\\.org$"
+    },
+    {
+      "group": "webadmins",
+      "labels": [
+        "webserver"
+      ],
+      "range": "192.168.1.0/24",
+      "regex": "^web-[0-9]+"
+    },
+    {
+      "group": "testgroup",
+      "labels": [
+        "safelabel"
+      ],
+      "range": "192.168.2.1/32",
+      "regex": ".*\\.example\\.org$"
+    },
+    {
+      "group": "testgroup",
+      "labels": [
+        "safelabel"
+      ],
+      "range": "2001:db8::/64",
+      "regex": ".*\\.example\\.org$"
+    },
+    {
+      "group": "testgroup",
+      "labels": [
+        "safelabel"
+      ],
+      "range": "2002:db9::/64",
+      "regex": ".*\\.example\\.org$"
+    }
+  ],
+  "roles": [
+    {
+      "id": 1,
+      "labels": [
+        "safelabel"
+      ],
+      "name": "role1"
+    },
+    {
+      "id": 2,
+      "labels": [
+        "webserver"
+      ],
+      "name": "web"
+    }
+  ],
+  "schema_version": 2
+}

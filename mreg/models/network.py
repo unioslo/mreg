@@ -75,6 +75,20 @@ class Network(BaseModel):
             ret.add(network.broadcast_address)
         return ret
 
+    def is_reserved_ipaddress(self, ip: str) -> bool:
+        """Check membership without building a set of possibly millions of addresses."""
+        network = ipaddress.ip_network(self.network) if isinstance(self.network, str) else self.network
+        address = ipaddress.ip_address(ip)
+        if address not in network:
+            return False
+        if address == network.network_address:
+            return True
+        if network.version == 4 and address == network.broadcast_address:
+            return True
+        # hosts() includes the first address on /31 and /127 point-to-point networks.
+        first = 0 if network.num_addresses <= 2 else 1
+        return int(address) - int(network.network_address) < first + self.reserved
+
     def get_excluded_ranges_start_end(self):
         excluded = []
         for start_ip, end_ip in self.excluded_ranges.values_list("start_ip", "end_ip"):

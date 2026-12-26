@@ -1,6 +1,7 @@
 import bisect
 import ipaddress
 from collections import Counter, defaultdict
+from functools import cached_property
 
 from django.db import transaction
 from django.db.models import Prefetch
@@ -9,7 +10,7 @@ from django_filters import rest_framework as rest_filters
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import filters, generics, status
 from rest_framework.decorators import api_view
-from rest_framework.exceptions import (ErrorDetail, MethodNotAllowed, NotFound,
+from rest_framework.exceptions import (ErrorDetail, MethodNotAllowed, NotAcceptable, NotFound,
                                         ParseError, UnsupportedMediaType, ValidationError)
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
@@ -17,12 +18,12 @@ from rest_framework.views import APIView
 
 from mreg.api.errors import Conflict, ErrorCode
 from mreg.api.responses import created_response
+from mreg.api.treetop import policy_enforcement_enabled
 from mreg.api.permissions import (
-    IsAuthenticatedAndReadOnly,
+    HostContactsPermission,
+    IsNetworkAdminOrReadOnly,
     IsGrantedNetGroupRegexPermission,
-    IsGrantedReservedAddressPermission,
     IsSuperOrAdminOrReadOnly,
-    IsSuperOrNetworkAdminMember,
 )
 from mreg.mixins import LowerCaseLookupMixin
 from mreg.models.base import History, NameServer
@@ -31,6 +32,7 @@ from mreg.models.network import NetGroupRegexPermission, Network, NetworkExclude
 from mreg.models.network_policy import Community, HostCommunityMapping, NetworkPolicy
 from mreg.models.resource_records import Cname, Hinfo, Loc, Mx, Naptr, Srv, Sshfp, Txt
 from mreg.types import IPAllocationMethod
+from mreg.policy.resources import policy_read
 
 from .filters import (
     CnameFilterSet,
@@ -173,6 +175,10 @@ class HostLogMixin(HistoryLog):
     def manipulate_data(action, serializer, data, orig_data):
         # No need to store zone, as it is automatically set by name
         data.pop("zone", None)
+        # Keep the contacts relationship out of the legacy create/update
+        # field list. Full host snapshots still include the contact objects.
+        if serializer.Meta.model is Host and action in {"create", "update"}:
+            data.pop("contacts", None)
         # No need to store host, as changes to a host will also log, unless the
         # host itself has changed
         if action == "update" and "host" in data and data["host"].id == orig_data["host"]:
@@ -189,7 +195,6 @@ class MregRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
     location_lookup_safe = ""
 
     def perform_update(self, serializer, **kwargs):
-        super().perform_update(serializer)
         serializer.save(**kwargs)
 
     def patch(self, request, *args, **kwargs):
@@ -266,11 +271,8 @@ class MregPermissionsUpdateDestroy:
         self.check_destroy_permissions(self.request, instance)
         super().perform_destroy(instance)
 
-    def perform_update(self, serializer, **kwargs):
-        # Custom check update permissions
+    def perform_update(self, serializer):
         self.check_update_permissions(self.request, serializer)
-        self.orig_data = self.get_serializer(self.get_object()).data
-        serializer.save(**kwargs)
         super().perform_update(serializer)
 
     def check_destroy_permissions(self, request, validated_serializer):
@@ -297,13 +299,11 @@ class MregPermissionsListCreateAPIView(MregListCreateAPIView):
 
 
 class HostPermissionsUpdateDestroy(HostLogMixin, MregPermissionsUpdateDestroy):
-    # permission_classes = settings.MREG_PERMISSION_CLASSES
-    permission_classes = (IsGrantedNetGroupRegexPermission, IsGrantedReservedAddressPermission)
+    permission_classes = (IsGrantedNetGroupRegexPermission,)
 
 
 class HostPermissionsListCreateAPIView(HostLogMixin, MregPermissionsListCreateAPIView):
-    # permission_classes = settings.MREG_PERMISSION_CLASSES
-    permission_classes = (IsGrantedNetGroupRegexPermission, IsGrantedReservedAddressPermission)
+    permission_classes = (IsGrantedNetGroupRegexPermission,)
 
 
 class CnameList(HostPermissionsListCreateAPIView):
@@ -411,10 +411,14 @@ class HostList(HostPermissionsListCreateAPIView):
         """Create a host, optionally with an IP address."""
         community = None
         if "network_community" in request.data:
-            community_id = request.data.pop("network_community")
-            community = Community.objects.filter(id=community_id).first()
+            community_id = request.data.get("network_community")
+            try:
+                community = Community.objects.select_related("network").filter(id=community_id).first()
+            except (TypeError, ValueError, OverflowError):
+                raise ValidationError({"network_community": "A valid integer is required."})
             if not community:
                 raise NotFound(f"Community '{community_id}' not found")
+        self.requested_community = community
 
         if "name" in request.data:
             if self.queryset.filter(name=request.data["name"]).exists():
@@ -434,6 +438,7 @@ class HostList(HostPermissionsListCreateAPIView):
 
         # request.data is immutable
         hostdata = request.data.copy()
+        hostdata.pop("network_community", None)
 
         # Hostdata *may* be MultiValueDict, which means that pop will return a list, even if get
         # would return a single value...
@@ -473,48 +478,33 @@ class HostList(HostPermissionsListCreateAPIView):
 
             hostdata["ipaddress"] = ip
 
+        self.proposed_ip = None
         if "ipaddress" in hostdata:
-            ipkey = hostdata.pop("ipaddress")
-            if isinstance(ipkey, list):
-                ipkey = ipkey[0]
+            ipkey = hostdata.get("ipaddress")
+            hostdata.pop("ipaddress")
+            # Parse the address for authorization before the host has a primary key.
+            self.proposed_ip = IpaddressSerializer(partial=True).to_internal_value({"ipaddress": ipkey})["ipaddress"]
+            if community and ipaddress.ip_address(self.proposed_ip) not in community.network.network:
+                raise NotAcceptable({"network_community": "Community does not belong to the proposed IP network."})
+        elif community:
+            raise ValidationError({"network_community": "Unable to assign community to host as it has no IP address"})
 
-            host = Host()
-            hostserializer = HostSerializer(host, data=hostdata)
-
-            if hostserializer.is_valid(raise_exception=True):
-                with transaction.atomic():
-                    # XXX: must fix. perform_creates failes as it has no ipaddress and the
-                    # the permissions fails for most users. Maybe a nested serializer should fix it?
-                    # self.perform_create(hostserializer)
-                    hostserializer.save()
-                    self.save_log_create(hostserializer)
-                    ipserializer = IpaddressSerializer(Ipaddress(), data={"host": host.pk, "ipaddress": ipkey})
-                    ipserializer.is_valid(raise_exception=True)
-                    self.perform_create(ipserializer)
-
-                    if community:
-                        host.add_to_community(community)
-
-                    return created_response(
-                        request,
-                        self.get_serializer(host),
-                        host.name,
-                    )
-        else:
+        hostserializer = HostSerializer(data=hostdata)
+        hostserializer.is_valid(raise_exception=True)
+        self.check_create_permissions(request, hostserializer)
+        with transaction.atomic():
+            host = hostserializer.save()
+            self.save_log_create(hostserializer)
+            if self.proposed_ip is not None:
+                # Check the full assignment, including current network exclusions,
+                # inside the transaction after the policy call has returned.
+                ipserializer = IpaddressSerializer(data={"host": host.pk, "ipaddress": self.proposed_ip})
+                ipserializer.is_valid(raise_exception=True)
+                ipserializer.save()
+                self.save_log_create(ipserializer)
             if community:
-                raise ValidationError({
-                    "network_community": "Unable to assign community to host as it has no IP address",
-                })
-
-            host = Host()
-            hostserializer = HostSerializer(host, data=hostdata)
-            if hostserializer.is_valid(raise_exception=True):
-                self.perform_create(hostserializer)
-                return created_response(
-                    request,
-                    self.get_serializer(host),
-                    host.name,
-                )
+                host.add_to_community(community)
+        return created_response(request, self.get_serializer(host), host.name)
 
 
 class HostDetail(HostPermissionsUpdateDestroy, LowerCaseLookupMixin, MregRetrieveUpdateDestroyAPIView):
@@ -549,6 +539,14 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
     POST: Add one or more contacts (expects {"emails": ["email1@example.com", ...]})
     DELETE: Remove one or more contacts (expects {"emails": ["email1@example.com", ...]})
     """
+
+    policy_resource_kind = "Host"
+    policy_actions = {
+        "read": "host_contacts_read",
+        "create": "host_contacts_create",
+        "delete": "host_contacts_delete",
+    }
+    permission_classes = (HostContactsPermission,)
 
     def get_host(self, name):
         """Get the host object by name."""
@@ -632,12 +630,16 @@ class HostContactsView(HostPermissionsUpdateDestroy, APIView):
 
 
 class HistoryList(MregMixin, generics.ListAPIView):
+    policy_resource_kind = "Generic"
+    policy_actions = {"read": "authenticated_access"}
     queryset = History.objects.all().order_by("id")
     serializer_class = HistorySerializer
     filterset_class = HistoryFilterSet
 
 
 class HistoryDetail(MregMixin, generics.RetrieveAPIView):
+    policy_resource_kind = "Generic"
+    policy_actions = {"read": "authenticated_access"}
     queryset = History.objects.all()
     serializer_class = HistorySerializer
 
@@ -939,7 +941,7 @@ class NetworkList(MregListCreateAPIView):
 
     queryset = Network.objects.all().prefetch_related("excluded_ranges")
     serializer_class = NetworkSerializer
-    permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
+    permission_classes = (IsNetworkAdminOrReadOnly,)
     lookup_field = "network"
     location_lookup_safe = "/:"
     filterset_class = NetworkFilterSet
@@ -963,7 +965,7 @@ class NetworkDetail(MregRetrieveUpdateDestroyAPIView):
 
     queryset = Network.objects.all()
     serializer_class = NetworkSerializer
-    permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
+    permission_classes = (IsNetworkAdminOrReadOnly,)
 
     lookup_field = "network"
     location_lookup_safe = "/:"
@@ -998,7 +1000,18 @@ class NetworkDetail(MregRetrieveUpdateDestroyAPIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class NetworkExcludedRangeList(MregListCreateAPIView):
+class NetworkExcludedRangeMixin:
+    @cached_property
+    def parent_network(self):
+        return get_object_or_404(Network, network=self.kwargs["network"])
+
+    def get_queryset(self):
+        if "network" not in self.kwargs:
+            return NetworkExcludedRange.objects.none()
+        return self.parent_network.excluded_ranges.all()
+
+
+class NetworkExcludedRangeList(NetworkExcludedRangeMixin, MregListCreateAPIView):
     """
     list:
     Returns a list of excluded ipaddress ranges
@@ -1008,7 +1021,7 @@ class NetworkExcludedRangeList(MregListCreateAPIView):
     """
 
     serializer_class = NetworkExcludedRangeSerializer
-    permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
+    permission_classes = (IsNetworkAdminOrReadOnly,)
 
     def get_queryset(self):
         """
@@ -1017,11 +1030,10 @@ class NetworkExcludedRangeList(MregListCreateAPIView):
         """
         if "network" not in self.kwargs:
             return NetworkExcludedRange.objects.none()
-        qs = get_object_or_404(Network, network=self.kwargs["network"]).excluded_ranges.all()
-        return NetworkExcludedRangeFilterSet(data=self.request.GET, queryset=qs).qs
+        return NetworkExcludedRangeFilterSet(data=self.request.GET, queryset=super().get_queryset()).qs
 
 
-class NetworkExcludedRangeDetail(MregRetrieveUpdateDestroyAPIView):
+class NetworkExcludedRangeDetail(NetworkExcludedRangeMixin, MregRetrieveUpdateDestroyAPIView):
     """
     get:
     List details for an excluded range.
@@ -1034,27 +1046,33 @@ class NetworkExcludedRangeDetail(MregRetrieveUpdateDestroyAPIView):
     """
 
     serializer_class = NetworkExcludedRangeSerializer
-    permission_classes = (IsSuperOrNetworkAdminMember | IsAuthenticatedAndReadOnly,)
+    permission_classes = (IsNetworkAdminOrReadOnly,)
     lookup_field = "pk"
 
-    def get_queryset(self):
-        if "network" not in self.kwargs:
-            return NetworkExcludedRange.objects.none()
-        network = get_object_or_404(Network, network=self.kwargs["network"])
-        return network.excluded_ranges.all()
+
+def _network_by_ip(value):
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError as error:
+        raise ParseError(detail=str(error))
+    return get_object_or_404(Network, network__net_contains_or_equals=ip)
+
+
+def _network_target(view, request):
+    if "ip" in view.kwargs:
+        request.policy_network = _network_by_ip(view.kwargs["ip"])
+        return "Network", str(request.policy_network.network)
+    return "Network", view.kwargs["network"]
 
 
 @extend_schema(
     parameters=[OpenApiParameter("ip", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: NetworkSerializer},
 )
+@policy_read(_network_target)
 @api_view()
 def network_by_ip(request, *args, **kwargs):
-    try:
-        ip = ipaddress.ip_address(kwargs["ip"])
-    except ValueError as error:
-        raise ParseError(detail=str(error))
-    network = get_object_or_404(Network, network__net_contains_or_equals=ip)
+    network = getattr(request, "policy_network", None) or _network_by_ip(kwargs["ip"])
     serializer = NetworkSerializer(network)
     return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -1065,6 +1083,7 @@ def network_by_ip(request, *args, **kwargs):
         status.HTTP_200_OK: IP_ADDRESS_STRING_SCHEMA,
     },
 )
+@policy_read(_network_target)
 @api_view()
 def network_first_unused(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1081,6 +1100,7 @@ def network_first_unused(request, *args, **kwargs):
         status.HTTP_200_OK: IP_ADDRESS_STRING_SCHEMA,
     },
 )
+@policy_read(_network_target)
 @api_view()
 def network_random_unused(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1095,6 +1115,7 @@ def network_random_unused(request, *args, **kwargs):
     parameters=[OpenApiParameter("network", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: IP_ADDRESS_LIST_SCHEMA},
 )
+@policy_read(_network_target)
 @api_view()
 def network_ptroverride_list(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1107,6 +1128,7 @@ def network_ptroverride_list(request, *args, **kwargs):
     parameters=[OpenApiParameter("network", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: STRING_MAP_SCHEMA},
 )
+@policy_read(_network_target)
 @api_view()
 def network_ptroverride_host_list(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1122,6 +1144,7 @@ def network_ptroverride_host_list(request, *args, **kwargs):
     parameters=[OpenApiParameter("network", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: IP_ADDRESS_LIST_SCHEMA},
 )
+@policy_read(_network_target)
 @api_view()
 def network_reserved_list(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1133,6 +1156,7 @@ def network_reserved_list(request, *args, **kwargs):
     parameters=[OpenApiParameter("network", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: OpenApiTypes.INT},
 )
+@policy_read(_network_target)
 @api_view()
 def network_used_count(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1143,6 +1167,7 @@ def network_used_count(request, *args, **kwargs):
     parameters=[OpenApiParameter("network", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: IP_ADDRESS_LIST_SCHEMA},
 )
+@policy_read(_network_target)
 @api_view()
 def network_used_list(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1154,6 +1179,7 @@ def network_used_list(request, *args, **kwargs):
     parameters=[OpenApiParameter("network", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: STRING_LIST_MAP_SCHEMA},
 )
+@policy_read(_network_target)
 @api_view()
 def network_used_host_list(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1168,6 +1194,7 @@ def network_used_host_list(request, *args, **kwargs):
     parameters=[OpenApiParameter("network", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: OpenApiTypes.INT},
 )
+@policy_read(_network_target)
 @api_view()
 def network_unused_count(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1178,6 +1205,7 @@ def network_unused_count(request, *args, **kwargs):
     parameters=[OpenApiParameter("network", OpenApiTypes.STR, OpenApiParameter.PATH)],
     responses={status.HTTP_200_OK: IP_ADDRESS_LIST_SCHEMA},
 )
+@policy_read(_network_target)
 @api_view()
 def network_unused_list(request, *args, **kwargs):
     network = get_object_or_404(Network, network=kwargs["network"])
@@ -1215,21 +1243,23 @@ class TxtDetail(HostPermissionsUpdateDestroy, MregRetrieveUpdateDestroyAPIView):
     serializer_class = TxtSerializer
 
 
-class NetGroupRegexPermissionList(MregListCreateAPIView):
-    """ """
-
-    queryset = NetGroupRegexPermission.objects.all().order_by("id")
+class NetGroupRegexPermissionMixin:
     serializer_class = NetGroupRegexPermissionSerializer
     permission_classes = (IsSuperOrAdminOrReadOnly,)
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and policy_enforcement_enabled():
+            raise Conflict("NetGroupRegexPermission is bundle-managed while TreeTop enforcement is enabled.")
+
+
+class NetGroupRegexPermissionList(NetGroupRegexPermissionMixin, MregListCreateAPIView):
+    queryset = NetGroupRegexPermission.objects.prefetch_related("labels").order_by("id")
     filterset_class = NetGroupRegexPermissionFilterSet
 
 
-class NetGroupRegexPermissionDetail(MregRetrieveUpdateDestroyAPIView):
-    """ """
-
-    queryset = NetGroupRegexPermission.objects.all().order_by("id")
-    serializer_class = NetGroupRegexPermissionSerializer
-    permission_classes = (IsSuperOrAdminOrReadOnly,)
+class NetGroupRegexPermissionDetail(NetGroupRegexPermissionMixin, MregRetrieveUpdateDestroyAPIView):
+    queryset = NetGroupRegexPermission.objects.all()
 
 
 def _get_iprange(kwargs):
@@ -1263,12 +1293,14 @@ def _dhcphosts_by_range(iprange):
 
 
 @extend_schema(responses={status.HTTP_200_OK: DhcpHostSerializer(many=True)})
+@policy_read(lambda view, request: ("Network", "0.0.0.0/0"))
 @api_view()
 def dhcp_hosts_all_v4(request, *args, **kwargs):
     return _dhcphosts_by_range("0.0.0.0/0")
 
 
 @extend_schema(responses={status.HTTP_200_OK: DhcpHostSerializer(many=True)})
+@policy_read(lambda view, request: ("Network", "::/0"))
 @api_view()
 def dhcp_hosts_all_v6(request, *args, **kwargs):
     return _dhcphosts_by_range("::/0")
@@ -1281,6 +1313,7 @@ def dhcp_hosts_all_v6(request, *args, **kwargs):
     ],
     responses={status.HTTP_200_OK: DhcpHostSerializer(many=True)},
 )
+@policy_read(lambda view, request: ("Network", _get_iprange(view.kwargs)))
 @api_view()
 def dhcp_hosts_by_range(request, *args, **kwargs):
     return _dhcphosts_by_range(_get_iprange(kwargs))
@@ -1316,6 +1349,9 @@ def _dhcpv6_hosts_by_ipv4(iprange):
 
 
 class DhcpHostsV4ByV6Base(APIView):
+    def policy_read_target(self, request):
+        return "Network", _get_iprange(self.kwargs) if "ip" in self.kwargs else "0.0.0.0/0"
+
     renderer_classes = (JSONRenderer,)
 
     def get(self, request, *args, **kwargs):

@@ -214,6 +214,28 @@ By default, the dotenv file is expected to be located at the project root with t
 | `MREG_REQUESTS_THRESHOLD_VERY_SLOW` | `5000` | Very slow request threshold (ms) |
 | `MREG_REQUESTS_LOG_LEVEL_VERY_SLOW` | `CRITICAL` | Log level for very slow requests |
 
+### TreeTop Authorization
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `MREG_POLICY_MODE` | `shadow` | `off`, synchronous observational `shadow`, or synchronous authoritative `enforce` |
+| `MREG_POLICY_BASE_URL` | `""` | TreeTop REST base URL, required in enforce mode |
+| `MREG_POLICY_REVISION` | `""` | Approved bundle ID, policy hash and label hash, required for enforcement and rollout evidence |
+| `MREG_POLICY_MAX_BATCH_SIZE` | `1024` | Maximum checks per request, verified by `manage.py check_policy_server` |
+| `MREG_POLICY_TIMEOUT_SECONDS` | `5.0` | TreeTop client timeout in seconds |
+| `MREG_POLICY_CIRCUIT_FAILURES` | `5` | Consecutive synchronous failures that open a worker circuit |
+| `MREG_POLICY_CIRCUIT_RESET_SECONDS` | `30.0` | Open-circuit cooldown |
+| `MREG_POLICY_PARITY_LOG_LEVEL` | `WARNING` | Dedicated parity logger level |
+| `MREG_POLICY_PARITY_LOG_DETAILS` | `False` | Include sensitive principal/resource details in parity logs |
+| `MREG_POLICY_ROLLOUT_MIN_COMPARISONS` | `10000` | Minimum observations required by the enforcement gate |
+| `MREG_POLICY_ROLLOUT_MAX_MISMATCH_RATE` | `0.001` | Maximum accepted mismatch ratio |
+| `MREG_POLICY_ROLLOUT_MAX_ERROR_RATE` | `0.001` | Maximum accepted policy error ratio |
+
+See [TreeTop setup and rollout](docs/policies.md) for server checks and bundle generation.
+
+TreeTop bundle generation reads the three existing MREG policy endpoints with
+`MREG_API_BASE_URL` and `MREG_API_TOKEN`; see [the policy documentation](docs/policies.md#bundle-source-and-build).
+
 ### Network Policy Configuration
 
 | Variable | Default | Description |

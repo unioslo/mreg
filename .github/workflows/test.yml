@@ -1,5 +1,7 @@
 on:
   push:
+    branches: [master]
+    tags: ['v*']
     paths-ignore:
       - 'ci/**'
       - 'README.md'
@@ -8,11 +10,45 @@ on:
     types: [opened, reopened, synchronize]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 #env:
 #  UV_FROZEN: 1
 
 name: CI
 jobs:
+  treetop-bundle:
+    name: TreeTop bundle
+    runs-on: ubuntu-latest
+    env:
+      TREETOP_BUNDLE_VERSION: 0.6.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+      - name: Install treetop-bundle
+        run: |
+          curl --fail --silent --show-error --location \
+            --output treetop-bundle-x86_64-linux-musl.tar.gz \
+            "https://github.com/treetop-policy-engine/treetop-bundle/releases/download/v${TREETOP_BUNDLE_VERSION}/treetop-bundle-x86_64-linux-musl.tar.gz"
+          curl --fail --silent --show-error --location \
+            --output SHA256SUMS \
+            "https://github.com/treetop-policy-engine/treetop-bundle/releases/download/v${TREETOP_BUNDLE_VERSION}/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar --extract --gzip --file treetop-bundle-x86_64-linux-musl.tar.gz
+          chmod +x treetop-bundle
+      - name: Validate reproducible unsigned bundle
+        run: |
+          scripts/check-treetop-bundle.sh
+          scripts/check-treetop-bundle.sh
+        env:
+          TREETOP_BUNDLE_BIN: ./treetop-bundle
+      - name: Check generated Cedar contracts
+        run: python scripts/generate-treetop-schema.py --check
+      - name: Check generated permission policy
+        run: python scripts/generate-treetop-policy.py --check
+
   test:
     name: Test
     runs-on: ${{ matrix.os }}
@@ -53,6 +89,17 @@ jobs:
         run: uv run tox -r
         env:
           MREG_DB_PASSWORD: postgres
+      - name: Test Django decisions against strict TreeTop REST
+        env:
+          MREG_DB_USER: mreg
+          MREG_DB_NAME: mreg
+          MREG_DB_PASSWORD: postgres
+          MREG_TEST_TREETOP_URL: http://127.0.0.1:9999
+        run: |
+          trap 'docker compose -f treetop/docker-compose.yml down' EXIT
+          docker compose -f treetop/docker-compose.yml up -d
+          curl --fail --retry 15 --retry-all-errors --retry-delay 2 "$MREG_TEST_TREETOP_URL/readyz"
+          uv run manage.py test mreg.api.v1.tests.test_treetop_live
       - name: Show coverage report for debugging
         run: uv run coverage report
       - name: Check migrations

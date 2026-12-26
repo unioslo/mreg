@@ -14,17 +14,26 @@ from django.contrib.auth.models import update_last_login
 from django_auth_ldap.backend import LDAPBackend
 from rest_framework import serializers, status
 from rest_framework.authtoken.views import ObtainAuthToken
-from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied
+from rest_framework.exceptions import AuthenticationFailed, NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.http import HttpResponse
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    Counter,
+    Histogram,
+    generate_latest,
+)
 
 from mreg.__about__ import __version__ as mreg_version
-from mreg.api.permissions import IsSuperOrNetworkAdminMember
+from mreg.api.permissions import (
+    IsAuthenticatedWithPolicy,
+    IsSuperOrNetworkAdminMember,
+    UserInfoPermission,
+)
 from mreg.api.serializers import (
     HealthHeartbeatSerializer,
     MetaVersionsSerializer,
@@ -32,7 +41,8 @@ from mreg.api.serializers import (
     REPORTED_LIBRARY_VERSION_FIELDS,
     UserInfoSerializer,
 )
-from mreg.models.auth import User
+from mreg.models.auth import MregAdminGroup, User
+from mreg.api.treetop import administrative_roles, policy_enforcement_enabled
 from mreg.authentication import ExpiringTokenAuthentication
 from mreg.models.base import ExpiringToken
 from mreg.models.network import NetGroupRegexPermission
@@ -153,7 +163,9 @@ class TokenLogout(APIView):
 
 
 class TokenIsValid(APIView):
-    permission_classes = (IsAuthenticated,)
+    policy_resource_kind = "Generic"
+    policy_actions = {"read": "authenticated_access"}
+    permission_classes = (IsAuthenticatedWithPolicy,)
 
     @extend_schema(responses={status.HTTP_200_OK: None})
     def get(self, request: Request):
@@ -166,7 +178,7 @@ class TokenIsValid(APIView):
 
 
 class UserInfo(APIView):
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (UserInfoPermission,)
 
     @extend_schema(
         parameters=[
@@ -189,16 +201,16 @@ class UserInfo(APIView):
         target_user = req_user
 
         if username and username != req_user.username:
-            if not (req_user.is_mreg_superuser_or_admin or req_user.is_mreg_hostgroup_admin):
-                raise PermissionDenied("You do not have permission to view other users' details.")
             try:
                 target_user = User.objects.get(username=username)
             except User.DoesNotExist:
                 raise NotFound(f"User with username '{username}' not found.")
 
         # Gather target user's information
-        target_groups = target_user.groups.all()
-        target_permissions = NetGroupRegexPermission.objects.filter(group__in=[group.name for group in target_groups])
+        target_groups = target_user.group_list
+        roles = administrative_roles(target_groups)
+        enforcing = policy_enforcement_enabled()
+        target_permissions = [] if enforcing else NetGroupRegexPermission.objects.filter(group__in=target_groups).prefetch_related("labels")
 
         token = ExpiringToken.objects.filter(user=target_user).first()
         token_data = None
@@ -221,15 +233,16 @@ class UserInfo(APIView):
                 "active": target_user.is_active,
             },
             "mreg_status": {
-                "superuser": target_user.is_mreg_superuser,
-                "admin": target_user.is_mreg_admin,
-                "group_admin": target_user.is_mreg_hostgroup_admin,
-                "network_admin": target_user.is_mreg_network_admin,
-                "hostpolicy_admin": target_user.is_mreg_hostpolicy_admin,
-                "dns_wildcard_admin": target_user.is_mreg_dns_wildcard_admin,
-                "underscore_admin": target_user.is_mreg_dns_underscore_admin,
+                "superuser": MregAdminGroup.SUPERUSER in roles,
+                "admin": MregAdminGroup.ADMINUSER in roles,
+                "group_admin": MregAdminGroup.GROUP_ADMIN in roles,
+                "network_admin": MregAdminGroup.NETWORK_ADMIN in roles,
+                "hostpolicy_admin": MregAdminGroup.HOSTPOLICY_ADMIN in roles,
+                "dns_wildcard_admin": MregAdminGroup.DNS_WILDCARD in roles,
+                "underscore_admin": MregAdminGroup.DNS_UNDERSCORE in roles,
             },
-            "groups": [group.name for group in target_groups],
+            "groups": target_groups,
+            "permission_source": "treetop" if enforcing else "database",
             "permissions": [
                 {
                     "group": permission.group,
@@ -248,7 +261,9 @@ class UserInfo(APIView):
 ### Introspection views
 ###
 class MregVersion(APIView):
-    permission_classes = (IsAuthenticated,)
+    policy_resource_kind = "Generic"
+    policy_actions = {"read": "authenticated_access"}
+    permission_classes = (IsAuthenticatedWithPolicy,)
 
     @extend_schema(responses={status.HTTP_200_OK: MregVersionSerializer})
     def get(self, request: Request):
@@ -259,6 +274,8 @@ class MregVersion(APIView):
 
 
 class MetaVersions(APIView):
+    policy_resource_kind = "Generic"
+    policy_actions = {"read": "network_admin_access"}
     permission_classes = (IsSuperOrNetworkAdminMember,)
 
     @extend_schema(responses={status.HTTP_200_OK: MetaVersionsSerializer})
@@ -280,6 +297,8 @@ class MetaVersions(APIView):
 
 
 class HealthHeartbeat(APIView):
+    permission_classes = (IsAuthenticated,)
+
     @extend_schema(responses={status.HTTP_200_OK: HealthHeartbeatSerializer})
     def get(self, request: Request):
         uptime = int(time.time() - start_time)
@@ -291,6 +310,8 @@ class HealthHeartbeat(APIView):
 
 
 class HealthLDAP(APIView):
+    permission_classes = (IsAuthenticated,)
+
     @extend_schema(
         responses={
             status.HTTP_200_OK: None,
