@@ -321,6 +321,7 @@ class ZoneNameServerDetail(MregRetrieveUpdateDestroyAPIView):
 
     lookup_field = 'name'
     permission_classes = (IsSuperGroupMember | IsAuthenticatedAndReadOnly, )
+    http_method_names = ["get", "patch", "head", "options"]
 
     def get(self, request, *args, **kwargs):
         zone = self.get_object()
