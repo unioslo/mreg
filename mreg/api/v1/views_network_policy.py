@@ -1,6 +1,7 @@
 from django.db import transaction
 from django.db.models import Prefetch
 from django.urls import reverse
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import exceptions, generics, response, status
 
 from mreg.api.errors import Conflict
@@ -9,6 +10,7 @@ from mreg.api.responses import created_response_at_url
 from mreg.api.permissions import IsGrantedNetGroupRegexPermission, IsSuperOrNetworkAdminMember
 from mreg.api.v1.endpoints import URL
 from mreg.api.v1.filters import CommunityFilterSet, HostFilterSet, NetworkPolicyAttributeFilterSet, NetworkPolicyFilterSet
+from mreg.api.v1.serializers import CommunityMemberSerializer, CommunityRemovalSerializer
 from mreg.api.v1.serializers import CommunitySerializer, HostSerializer, NetworkPolicyAttributeSerializer, NetworkPolicySerializer
 from mreg.api.v1.history import HistoryLog, record_host_membership
 from mreg.api.v1.views import JSONContentTypeMixin, _host_prefetcher
@@ -191,6 +193,7 @@ class HostInCommunityMixin(JSONContentTypeMixin):
 
 
 # List all hosts in a specific community, or add a host to a community
+@extend_schema_view(post=extend_schema(request=CommunityMemberSerializer))
 class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView):
     serializer_class = HostSerializer
     permission_classes = (IsGrantedNetGroupRegexPermission | IsSuperOrNetworkAdminMember,)
@@ -207,12 +210,11 @@ class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView)
     @transaction.atomic
     def create(self, request, *args, **kwargs):
         network, community = self.get_policy_and_community()
-        host_id = request.data.get("id")
-        ipaddress = request.data.get("ipaddress")
+        payload = CommunityMemberSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        host_id = payload.validated_data.get("id")
+        ipaddress = payload.validated_data.get("ipaddress")
         host = None
-
-        if not host_id and not ipaddress:
-            raise exceptions.ValidationError("Either 'id' or 'ipaddress' is required")
 
         if not host_id:
             # Get host from IP address
@@ -251,6 +253,7 @@ class NetworkCommunityHostList(HostInCommunityMixin, generics.ListCreateAPIView)
 
 # Retrieve or delete a specific host in a specific community
 class NetworkCommunityHostDetail(HostInCommunityMixin, generics.RetrieveDestroyAPIView):
+    delete_body = CommunityRemovalSerializer
     serializer_class = HostSerializer
     permission_classes = (IsGrantedNetGroupRegexPermission | IsSuperOrNetworkAdminMember,)
 
@@ -277,7 +280,8 @@ class NetworkCommunityHostDetail(HostInCommunityMixin, generics.RetrieveDestroyA
     def delete(self, request, *args, **kwargs):
         host = self.get_object()
         _, community = self.get_policy_and_community()
-        ipaddress = request.data.get("ipaddress")
-        address = host.remove_from_community(community, ipaddress)
+        payload = self.delete_body(data=request.data)
+        payload.is_valid(raise_exception=True)
+        address = host.remove_from_community(community, payload.validated_data.get("ipaddress"))
         record_host_membership(request.user, host, "HostCommunityMapping", "remove", community=community.pk, ipaddress=address)
         return response.Response(status=status.HTTP_204_NO_CONTENT)

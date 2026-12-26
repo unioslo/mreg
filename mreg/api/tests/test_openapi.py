@@ -88,3 +88,21 @@ class OpenAPISchemaTest(SimpleTestCase):
                     self.assertNotIn("content", responses["204"])
         for path in ("/api/v1/bacnet/ids/{id}", "/api/v1/hostgroups/{name}/hosts/{host}"):
             self.assertEqual(set(paths[path]), {"get", "delete"})
+
+    def test_write_inputs(self):
+        paths = self.schema["paths"]
+        schemas = self.schema["components"]["schemas"]
+
+        def fields(path, method):
+            body = paths["/api/v1/" + path][method]["requestBody"]
+            ref = body["content"]["application/json"]["schema"]["$ref"]
+            return set(schemas[ref.split("/")[-1]]["properties"])
+
+        create = fields("hosts/", "post")
+        update = fields("hosts/{name}", "patch")
+        self.assertIn("contacts", update)
+        self.assertEqual(create - update, {"network", "network_community", "ipaddress", "allocation_method"})
+        self.assertEqual(fields("hosts/{name}/contacts/", "delete"), {"emails"})
+        path = "networks/{network}/communities/{cpk}/hosts/"
+        self.assertEqual(fields(path, "post"), {"id", "ipaddress"})
+        self.assertEqual(fields(path + "{hostpk}", "delete"), {"ipaddress"})

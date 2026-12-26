@@ -6,7 +6,7 @@ from django.db import transaction
 from django.conf import settings
 
 from rest_framework import serializers
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import ErrorDetail, NotFound
 
 from mreg.models.base import NameServer, Label, History
 from mreg.models.zone import ForwardZone, ReverseZone, ForwardZoneDelegation, ReverseZoneDelegation
@@ -18,7 +18,8 @@ from mreg.models.network import Network, NetGroupRegexPermission, NetworkExclude
 
 from mreg.utils import (nonify, normalize_mac)
 from mreg.validators import (validate_keys, validate_normalizeable_mac_address)
-from mreg.api.errors import Conflict
+from mreg.api.errors import Conflict, ErrorCode
+from mreg.types import IPAllocationMethod
 
 
 class ValidationMixin:
@@ -339,6 +340,63 @@ class NaptrSerializer(ValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = Naptr
         fields = '__all__'
+
+class HostWriteSerializer(serializers.ModelSerializer):
+    """Writable host fields, including the asymmetric contacts input."""
+    contact = serializers.CharField(required=False, allow_blank=True, help_text="Legacy space-separated emails.")
+    contacts = serializers.ListField(
+        child=serializers.EmailField(), required=False,
+        help_text="Replaces contacts. An empty list clears them. Takes precedence over contact.",
+    )
+
+    class Meta:
+        model = Host
+        fields = ("name", "comment", "ttl", "contacts", "contact")
+
+
+class HostAllocationSerializer(serializers.Serializer):
+    ipaddress = serializers.CharField(required=False, help_text="Explicit IPv4 or IPv6 address. Omit network.")
+    network = serializers.CharField(required=False, help_text="Registered CIDR for automatic allocation.")
+    network_community = serializers.IntegerField(required=False, help_text="Community ID for the assigned address.")
+    allocation_method = serializers.CharField(required=False, help_text="With network only. Use first (default) or random.")
+
+    def validate(self, attrs):
+        if "ipaddress" in attrs and "network" in attrs:
+            raise serializers.ValidationError({
+                "ipaddress": "Field is mutually exclusive with 'network'",
+                "network": "Field is mutually exclusive with 'ipaddress'",
+            })
+        if "allocation_method" in attrs:
+            if "network" not in attrs:
+                raise serializers.ValidationError({
+                    "allocation_method": "Field is only allowed together with 'network'",
+                    "network": ErrorDetail("This field is required when 'allocation_method' is set", code=ErrorCode.REQUIRED),
+                })
+            try:
+                attrs["allocation_method"] = IPAllocationMethod(attrs["allocation_method"].lower())
+            except ValueError:
+                options = ", ".join(method.value for method in IPAllocationMethod)
+                raise serializers.ValidationError({"allocation_method": f"allocation_method must be one of {options}"})
+        return attrs
+
+
+class HostCreateSerializer(HostWriteSerializer, HostAllocationSerializer):
+    class Meta(HostWriteSerializer.Meta):
+        fields = (*HostWriteSerializer.Meta.fields, "ipaddress", "network", "network_community", "allocation_method")
+
+
+class CommunityRemovalSerializer(serializers.Serializer):
+    ipaddress = serializers.IPAddressField(required=False, help_text="Required when more than one address matches.")
+
+
+class CommunityMemberSerializer(CommunityRemovalSerializer):
+    id = serializers.IntegerField(required=False, help_text="Host ID. Provide an ID, an IP address, or both.")
+
+    def validate(self, attrs):
+        if not attrs.get("id") and not attrs.get("ipaddress"):
+            raise serializers.ValidationError("Either 'id' or 'ipaddress' is required")
+        return attrs
+
 
 class HostSerializer(ForwardZoneMixin, serializers.ModelSerializer):
     """
