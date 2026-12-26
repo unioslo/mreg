@@ -103,6 +103,18 @@ class Hosts(HostBasePermissions):
             identity = IsGrantedNetGroupRegexPermission._get_hostname_and_ips(host)
         self.assertEqual(identity, ("host.example.org", ["10.0.0.9"]))
 
+    def test_single_host_lookup_per_write(self):
+        from unittest.mock import patch
+        from mreg.api.v1.views import HostDetail
+
+        host = Host.objects.create(name="host.example.org")
+        Ipaddress.objects.create(host=host, ipaddress="10.0.0.8")
+        with patch.object(HostDetail, "get_object", autospec=True, side_effect=HostDetail.get_object) as lookup:
+            self.assert_patch(f"/hosts/{host.name}", {"comment": "updated"})
+            self.assertEqual(lookup.call_count, 1)
+            self.assert_delete(f"/hosts/{host.name}")
+            self.assertEqual(lookup.call_count, 2)
+
     def test_can_create_change_and_delete_host(self):
         data = {'name': 'host1.example.org', 'ipaddress': '10.0.0.1'}
         self.assert_post('/hosts/', data)
