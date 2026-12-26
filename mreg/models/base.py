@@ -147,6 +147,11 @@ class History(models.Model):
     def __str__(self):
         return f"{self.name}, {self.model}, {self.action}, {self.timestamp}"
 
+    def save_checked(self):
+        """Reject invalid audit entries before persisting the surrounding operation."""
+        self.full_clean()
+        self.save()
+
 
 class ForwardZoneMember(BaseModel):
     zone = models.ForeignKey(

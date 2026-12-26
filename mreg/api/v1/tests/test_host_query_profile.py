@@ -189,3 +189,16 @@ class HostQueryProfileTestCase(MregAPITestCase):
                 small = self._count_get(path + "?page_size=1", expected_results=1)
                 large = self._count_get(path + "?page_size=5", expected_results=2 if path == "networks/" else 5)
                 self.assertLessEqual(large, small)
+
+    def test_audit_failure_rolls_back_patch(self):
+        from unittest.mock import patch
+        from django.core.exceptions import ValidationError
+        from mreg.models.base import History
+
+        host = Host.objects.get(name=self.first_host_name)
+        original = host.comment
+        with patch.object(History, "full_clean", side_effect=ValidationError("audit failed")):
+            with self.assertRaises(ValidationError):
+                self.client.patch(f"/api/v1/hosts/{host.name}", {"comment": "not committed"}, format="json")
+        host.refresh_from_db()
+        self.assertEqual(host.comment, original)

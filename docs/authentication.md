@@ -346,3 +346,10 @@ HTTP logs include request IDs, route names, response status and elapsed time.
 The middleware never records bodies or query strings. Keep them out of reverse
 proxy access logs and any independently configured error reporting integrations
 as well. Review retention and rotate credentials if older logs contain them.
+
+## Audit failures
+
+An audited API write and its history entry commit in one transaction.
+If validation or storage of that entry fails, the request fails and the
+change rolls back. Investigate the application error before retrying.
+Message delivery starts after commit and cannot roll back a committed write.
