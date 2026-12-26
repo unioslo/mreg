@@ -59,7 +59,7 @@ def send_event_for_host_role_changes(sender, instance, action, model, reverse, p
             obj['action'] = 'add_role_to_host'
         elif action == 'post_remove':
             obj['action'] = 'remove_role_from_host'
-        MQSender().send_event(obj, "host.role")
+        MQSender.after_commit(obj, "host.role")
 
 
 @receiver(m2m_changed, sender=HostPolicyRole.atoms.through)
@@ -75,7 +75,7 @@ def send_event_for_role_atom_changes(sender, instance, action, model, reverse, p
             obj['action'] = 'add_atom_to_role'
         elif action == 'post_remove':
             obj['action'] = 'remove_atom_from_role'
-        MQSender().send_event(obj, "role.atom")
+        MQSender.after_commit(obj, "role.atom")
 
 
 @receiver(post_save, sender=HostPolicyRole)
@@ -85,7 +85,7 @@ def send_event_when_role_created(sender, instance, created, **kwargs):
             'role': instance.name,
             'action': 'role_created',
         }
-        MQSender().send_event(obj, "role")
+        MQSender.after_commit(obj, "role")
 
 
 @receiver(post_delete, sender=HostPolicyRole)
@@ -94,7 +94,7 @@ def send_event_when_role_removed(sender, instance, **kwargs):
         'role': instance.name,
         'action': 'role_removed',
     }
-    MQSender().send_event(obj, "role")
+    MQSender.after_commit(obj, "role")
 
 
 @receiver(post_save, sender=HostPolicyAtom)
@@ -104,7 +104,7 @@ def send_event_when_atom_created(sender, instance, created, **kwargs):
             'atom': instance.name,
             'action': 'atom_created',
         }
-        MQSender().send_event(obj, "atom")
+        MQSender.after_commit(obj, "atom")
 
 
 @receiver(post_delete, sender=HostPolicyAtom)
@@ -113,4 +113,4 @@ def send_event_when_atom_removed(sender, instance, **kwargs):
         'atom': instance.name,
         'action': 'atom_removed',
     }
-    MQSender().send_event(obj, "atom")
+    MQSender.after_commit(obj, "atom")
