@@ -104,7 +104,7 @@ class ModelNetworkTestCase(TestCase):
                 end_ip="2001:DB8:BAD:BAD:ffff:ffff:ffff:ffff",
             )
         )
-        unused_count_should_be = 0x1000000000000 - len(n.get_reserved_ipaddresses())
+        unused_count_should_be = 0x1000000000000  # All reserved addresses already fall inside the first exclusion.
 
         def handler(signum, frame):  # pragma: no cover
             raise Exception("timeout")
@@ -154,3 +154,9 @@ class ModelNetworkTestCase(TestCase):
         self.assertEqual(unused, {ipaddress.IPv4Address("10.0.0.201")})
         ip = self.network_sample.get_random_unused()
         self.assertEqual(str(ip), "10.0.0.201")
+
+    def test_count_matches_free_addresses_at_ipv4_boundary(self):
+        network = Network.objects.create(network="255.255.255.248/29", reserved=1)
+        NetworkExcludedRange.objects.create(network=network, start_ip="255.255.255.248", end_ip="255.255.255.250")
+        self.assertEqual(network.unused_count, 4)
+        self.assertEqual(len(network.unused_addresses), 4)
