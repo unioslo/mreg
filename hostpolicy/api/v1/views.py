@@ -20,37 +20,28 @@ from mreg.api.v1.views_m2m import M2MDetail, M2MList, M2MPermissions
 from mreg.mixins import LowerCaseLookupMixin
 from mreg.models.host import Host
 
-from mreg.api.v1.filters import STRING_OPERATORS, INT_OPERATORS
+from mreg.api.v1.filters import STRING_OPERATORS, INT_OPERATORS, lookup_aliases, model_filters
 
 from . import serializers
 
-# Note that related lookups don't work at the moment, so we need to do them explicitly.
-class HostPolicyAtomFilterSet(filters.FilterSet):
-    class Meta:
-        model = HostPolicyAtom
-        fields = {
-            "id": INT_OPERATORS,
-            "name": STRING_OPERATORS,
-            "create_date": INT_OPERATORS,
-            "updated_at": INT_OPERATORS,
-            "description": STRING_OPERATORS,
-            "roles": INT_OPERATORS,
-        }
+HostPolicyAtomFilterSet = model_filters(HostPolicyAtom, {
+    "id": INT_OPERATORS,
+    "name": STRING_OPERATORS,
+    "create_date": INT_OPERATORS,
+    "updated_at": INT_OPERATORS,
+    "description": STRING_OPERATORS,
+    "roles": INT_OPERATORS,
+})
 
 
 class HostPolicyRoleFilterSet(filters.FilterSet):
-    # This seems to be required due to the many-to-many relationships?
-    atoms__name__exact = filters.CharFilter(field_name='atoms__name', lookup_expr='exact')
-    atoms__name__contains = filters.CharFilter(field_name='atoms__name', lookup_expr='contains')
-    atoms__name__regex = filters.CharFilter(field_name='atoms__name', lookup_expr='regex')
-
-    hosts__name__exact = filters.CharFilter(field_name='hosts__name', lookup_expr='exact')
-    hosts__name__contains = filters.CharFilter(field_name='hosts__name', lookup_expr='contains')
-    hosts__name__regex = filters.CharFilter(field_name='hosts__name', lookup_expr='regex')
-
-    labels__name__exact = filters.CharFilter(field_name='labels__name', lookup_expr='exact')
-    labels__name__contains = filters.CharFilter(field_name='labels__name', lookup_expr='contains')
-    labels__name__regex = filters.CharFilter(field_name='labels__name', lookup_expr='regex')
+    @classmethod
+    def get_filters(cls):
+        result = super().get_filters()
+        for relation in ("atoms", "hosts", "labels"):
+            field = f"{relation}__name"
+            result.update(lookup_aliases(field, field, ("exact", "contains", "regex")))
+        return result
 
     class Meta:
         model = HostPolicyRole
