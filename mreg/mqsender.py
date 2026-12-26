@@ -1,4 +1,7 @@
 import json
+import logging
+import os
+from threading import local
 import ssl
 import time
 from datetime import datetime, timezone
@@ -10,22 +13,28 @@ from pika.exceptions import (AMQPConnectionError, ConnectionClosedByBroker,
                              StreamLostError)
 
 
+logger = logging.getLogger(__name__)
+_worker = local()
+
+
 class MQSender:
 
     def __new__(cls):
-        if not hasattr(cls, 'instance'):
-            cls.instance = super(MQSender, cls).__new__(cls)
-        return cls.instance
+        if not hasattr(_worker, "sender"):
+            _worker.sender = super().__new__(cls)
+        return _worker.sender
 
     def __init__(self):
+        config = getattr(settings, "MQ_CONFIG", None)
+        identity = (os.getpid(), config)
+        if getattr(self, "_identity", None) == identity:
+            return
         self.mq_channel = None
-        self.mq_id : int = time.time_ns()//1_000_000
-
-        # Check the configuration
-        config = getattr(settings, 'MQ_CONFIG', None)
+        self.mq_id = time.time_ns() // 1_000_000
 
         # We accept an empty configuration, this disables the MQ
         if config is None:
+            self._identity = identity
             return
         
         # However, if we have a configuration, it must be a dictionary,
@@ -36,6 +45,7 @@ class MQSender:
         for key in ['host', 'username', 'password', 'exchange']:
             if key not in config:
                 raise ValueError(f'MQ_CONFIG must contain the key {key}')
+        self._identity = (os.getpid(), config.copy())
 
 
     @classmethod
@@ -57,7 +67,7 @@ class MQSender:
         local_time = datetime.now(timezone.utc).astimezone()
         obj['timestamp'] = local_time.isoformat()
 
-        for retry in range(10):
+        for _ in range(4):
             if self.mq_channel is None or self.mq_channel.connection.is_closed:
                 credentials = pika.credentials.PlainCredentials(
                     username=config['username'],
@@ -69,6 +79,7 @@ class MQSender:
                     ssl_options = pika.SSLOptions(ssl_context, config['host'])
                 connection_parameters = pika.ConnectionParameters(
                     host=config['host'],
+                    socket_timeout=2, stack_timeout=4, blocked_connection_timeout=4,
                     credentials=credentials,
                     ssl_options = ssl_options,
                     virtual_host = config.get('virtual_host','/'),
@@ -82,6 +93,7 @@ class MQSender:
                             exchange_type='topic'
                         )
                 except AMQPConnectionError:
+                    self.mq_channel = None
                     continue
 
             try:
@@ -91,6 +103,7 @@ class MQSender:
                     body=json.dumps(obj),
                     properties=pika.BasicProperties(content_type="application/json"),
                 )
-                break
+                return
             except (ConnectionClosedByBroker, StreamLostError):
                 self.mq_channel = None
+        logger.error("Message delivery failed after retries for %s, event %s", routing_key, obj["id"])

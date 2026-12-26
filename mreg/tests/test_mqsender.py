@@ -29,6 +29,7 @@ class MQSenderTest(TestCase):
             }
         )
         self.override_settings.enable()
+        MQSender().mq_channel = None
         self.mock_blocking_connection = mock.patch("pika.BlockingConnection")
 
     def tearDown(self):
@@ -70,11 +71,22 @@ class MQSenderTest(TestCase):
         mq_sender = self.create_mq_sender_and_send_event(connection_side_effects)
         self.assert_event_published_correctly(mq_sender)
 
-    def test_send_event_failure_exception_ten_times(self):
+    def test_send_event_failure_after_retry_limit(self):
         """Test that the event is not published if the connection fails more than 10 times."""
         connection_side_effects = [AMQPConnectionError] * 11
-        mq_sender = self.create_mq_sender_and_send_event(connection_side_effects)
+        with self.assertLogs("mreg.mqsender", level="ERROR"):
+            mq_sender = self.create_mq_sender_and_send_event(connection_side_effects)
         self.assert_channel_is_gone(mq_sender)
+
+    @mock.patch("pika.BlockingConnection")
+    def test_worker_reuses_live_channel(self, connect):
+        channel = connect.return_value.channel.return_value
+        channel.connection.is_closed = False
+        first, second = {}, {}
+        MQSender().send_event(first, "test")
+        MQSender().send_event(second, "test")
+        connect.assert_called_once()
+        self.assertEqual(second["id"], first["id"] + 1)
 
     def test_singleton(self):
         """Test that the MQSender class is a proper singleton."""
