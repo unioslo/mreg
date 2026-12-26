@@ -93,12 +93,16 @@ class HostQueryProfileTestCase(MregAPITestCase):
             Host.contacts.through(host_id=host.pk, hostcontact_id=contact.pk) for host in hosts
         )
 
+        secondary = Ipaddress.objects.bulk_create(
+            Ipaddress(host=host, ipaddress=f"10.0.{i % NUM_NETWORKS}.{i // NUM_NETWORKS + 102}")
+            for i, host in enumerate(hosts)
+        )
         mappings = []
         for i, host in enumerate(hosts):
             net_index = i % NUM_NETWORKS
             net_communities = communities[net_index * COMMUNITIES_PER_NETWORK : (net_index + 1) * COMMUNITIES_PER_NETWORK]
-            for community in net_communities:
-                mappings.append(HostCommunityMapping(host=host, ipaddress=ipaddresses[i], community=community))
+            for community, address in zip(net_communities, (ipaddresses[i], secondary[i]), strict=True):
+                mappings.append(HostCommunityMapping(host=host, ipaddress=address, community=community))
         HostCommunityMapping.objects.bulk_create(mappings)
         self.first_host_name = hosts[0].name
         self.first_community_id = communities[0].pk

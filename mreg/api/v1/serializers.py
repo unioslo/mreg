@@ -6,6 +6,7 @@ from django.db import transaction
 from django.conf import settings
 
 from rest_framework import serializers
+from rest_framework.exceptions import NotFound
 
 from mreg.models.base import NameServer, Label, History
 from mreg.models.zone import ForwardZone, ReverseZone, ForwardZoneDelegation, ReverseZoneDelegation
@@ -171,9 +172,24 @@ class IpaddressSerializer(ValidationMixin, serializers.ModelSerializer):
         
         # Manually validate unique_together constraint on (host, ipaddress)
         # This replaces the default UniqueTogetherValidator which has issues in DRF 3.15+
-        host = data.get('host')
-        ipaddress = data.get('ipaddress')
-        
+        host = data.get("host")
+        ipaddress = data.get("ipaddress")
+        if self.instance and self.instance.pk:
+            host = host or self.instance.host
+            ipaddress = ipaddress or self.instance.ipaddress
+            mapping = self.instance.hostcommunitymapping_set.select_related("community").first()
+            if mapping:
+                if host.pk != mapping.host_id:
+                    raise Conflict("Remove the community binding before moving the address to another host.")
+                if ipaddress != self.instance.ipaddress:
+                    network = Network.objects.filter(network__net_contains_or_equals=ipaddress).first()
+                    if network is None:
+                        raise NotFound("No network found for the new IP address.")
+                    if mapping.community.network_id != network.pk:
+                        raise Conflict("Remove the community binding before moving the address to another network.")
+                if settings.MREG_REQUIRE_MAC_FOR_BINDING_IP_TO_COMMUNITY and not data.get("macaddress", self.instance.macaddress):
+                    raise Conflict("A bound address must retain its MAC address.")
+
         if host and ipaddress:
             # Check if this combination already exists
             qs = Ipaddress.objects.filter(host=host, ipaddress=ipaddress)

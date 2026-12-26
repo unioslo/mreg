@@ -667,34 +667,12 @@ class IpaddressDetail(HostPermissionsUpdateDestroy, MregRetrieveUpdateDestroyAPI
     queryset = Ipaddress.objects.all()
     serializer_class = IpaddressSerializer
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        return qs.select_for_update() if self.request.method == "PATCH" else qs
+
+    @transaction.atomic
     def patch(self, request, *args, **kwargs):
-        # Here we must check if the host is a member of a network community, and if the new IP address
-        # is a member of the same network as the community. If not, we must return an error.
-
-        ipaddress = self.get_object()
-        host = ipaddress.host
-        communities = host.communities.all()
-
-        if communities and "ipaddress" in request.data:
-            new_ip = request.data["ipaddress"]
-            try:
-                network = Network.objects.get(network__net_contains=new_ip)
-            except Network.DoesNotExist:
-                raise NotFound(
-                    "No network found for the new IP address, cannot update due to community membership"
-                )
-
-            network_match = False
-            for community in communities:
-                if community.network == network:
-                    network_match = True
-                    break
-
-            if not network_match:
-                raise Conflict(
-                    "Cannot switch network membership for due to community membership."
-                )
-
         return super().patch(request, *args, **kwargs)
 
 
