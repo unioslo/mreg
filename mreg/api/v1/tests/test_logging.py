@@ -231,6 +231,7 @@ class TestLoggingMiddleware(MregAPITestCase):
         # test the behavior of the logging system with different delays
         delay_responses = [
             (0.1, "info"),
+            (0.25, "info"),
             (0.5, "info"),
             (1.0, "warning"),
             (2.0, "warning"),
@@ -239,7 +240,7 @@ class TestLoggingMiddleware(MregAPITestCase):
         ]
 
         for delay, expected_level in delay_responses:
-            with patch("time.time", side_effect=[0, delay]):
+            with patch("mreg.middleware.logging_http.monotonic", side_effect=[0.875, 0.875 + delay]):
                 with capture_logs() as cap_logs:
                     get_logger().bind()
                     request = HttpRequest()
@@ -248,6 +249,7 @@ class TestLoggingMiddleware(MregAPITestCase):
                     middleware(request)
                     # cap_logs[0] is the request, cap_logs[1] is the response
                     self.assertEqual(cap_logs[1]["log_level"], expected_level)
+                    self.assertEqual(cap_logs[1]["run_time_ms"], 1000 * delay)
 
     def test_return_500_error(self) -> None:
         """Test middleware returning 500 error."""

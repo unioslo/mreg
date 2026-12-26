@@ -1,7 +1,7 @@
 """Middleware to handle logging of HTTP requests and responses."""
 import http
 import logging
-import time
+from time import monotonic
 import uuid
 from typing import Callable, cast
 
@@ -53,7 +53,7 @@ class LoggingMiddleware:
         :param request: The incoming request.
         :return: A response object
         """
-        start_time = int(time.time())
+        start_time = monotonic()
 
         try:
             self.log_request(request)
@@ -108,10 +108,10 @@ class LoggingMiddleware:
         ).info("request")
 
     def log_response(
-        self, request: HttpRequest, response: HttpResponse, start_time: int
+        self, request: HttpRequest, response: HttpResponse, start_time: float
     ) -> HttpResponse:
         """Log the response."""
-        end_time = time.time()
+        end_time = monotonic()
         status_code = response.status_code
         run_time_ms = (end_time - start_time) * 1000
 
@@ -155,7 +155,7 @@ class LoggingMiddleware:
 
     def log_exception(self, request: HttpRequest, exception: Exception, start_time: float) -> None:
         """Log an exception that occurred during request processing."""
-        end_time = time.time()
+        end_time = monotonic()
         run_time_ms = (end_time - start_time) * 1000
 
         context = {
