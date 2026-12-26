@@ -248,10 +248,15 @@ class PtrOverrideSerializer(ValidationMixin, serializers.ModelSerializer):
 
 
 class HistorySerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        if instance.data_v1 is not None:
+            result["data"] = instance.data_v1
+        return result
 
     class Meta:
         model = History
-        fields = '__all__'
+        exclude = ("data_v1",)
 
 
 class BACnetIDSerializer(serializers.ModelSerializer):

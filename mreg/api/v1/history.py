@@ -57,6 +57,7 @@ class HistoryLog:
             model=model,
             action=action,
             data=json_data,
+            data_v1=json.dumps(json_data),
         )
 
         try:
@@ -85,7 +86,7 @@ class HistoryLog:
 
     @staticmethod
     def get_jsondata(data):
-        return json.dumps(data, cls=DjangoJSONModelEncoder)
+        return json.loads(json.dumps(data, cls=DjangoJSONModelEncoder))
 
     def save_log_create(self, serializer):
         self.save_log("create", serializer, serializer.validated_data)

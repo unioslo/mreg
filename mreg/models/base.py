@@ -130,13 +130,15 @@ class History(models.Model):
     """
 
     timestamp = models.DateTimeField(auto_now_add=True)
-    user = models.CharField(max_length=64)
+    user = models.CharField(max_length=150)
     resource = models.CharField(max_length=64)
     name = models.CharField(max_length=255)
     model_id = models.PositiveIntegerField()
     model = models.CharField(max_length=64)
     action = models.CharField(max_length=64)
     data = models.JSONField()
+    # PostgreSQL jsonb reorders keys. v1 clients render the original CRUD text verbatim.
+    data_v1 = models.TextField(null=True, blank=True, editable=False)
 
     class Meta:
         verbose_name = "history entry"

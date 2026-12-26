@@ -1,4 +1,3 @@
-import json
 import urllib.parse
 
 from django.contrib.auth.models import Group
@@ -352,12 +351,12 @@ class NetworkPolicyTestCase(ParametrizedTestCase, MregAPITestCase):
         community_id = ret.json()["id"]
         entry = History.objects.get(resource="community", model_id=community_id, action="create")
         self.assertEqual(entry.name, "commupper")
-        self.assertEqual(json.loads(entry.data)["name"], "commupper")
+        self.assertEqual(entry.data["name"], "commupper")
 
         self.assert_patch_and_200(f"networks/{network.network}/communities/{community_id}", data={"name": "NEWNAME"})
         entry = History.objects.get(resource="community", model_id=community_id, action="update")
         self.assertEqual(entry.name, "newname")
-        self.assertEqual(json.loads(entry.data)["update"]["name"], "newname")
+        self.assertEqual(entry.data["update"]["name"], "newname")
 
     def test_create_attribute_returns_normalized_name(self):
         """POST response for a network policy attribute returns the lowercased name."""
