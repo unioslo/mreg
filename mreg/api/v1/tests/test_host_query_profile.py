@@ -169,6 +169,8 @@ class HostQueryProfileTestCase(MregAPITestCase):
         entry = History.objects.get(user=self.user.username, data__update__comment="queryable")
         result = self.assert_get("/history/?data__update__comment=queryable").data["results"][0]
         self.assertEqual(json.loads(result["data"]), entry.data)
+        self.assertTrue(result["data"].startswith('{"current_data": {"id": '))
+        self.assertNotIn("data_v1", result)
 
     def test_related_collection_query_counts(self):
         from hostpolicy.models import HostPolicyAtom
